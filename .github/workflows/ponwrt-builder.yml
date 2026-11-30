@@ -8,7 +8,7 @@ on:
         type: choice
         required: true
         default: all
-        options: [all, md, mf]
+        options: [all, nokia_xg-040g-md-ubi, nokia_xg-040g-mf-ubi]
       SSH:
         type: choice
         required: false
@@ -52,7 +52,7 @@ jobs:
           data=json.loads(Path("config/devices.json").read_text())
           selected=[d for d in data["devices"] if d.get("enabled", True)]
           choice=os.environ["DEVICE_SELECTION"]
-          if choice != "all": selected=[d for d in selected if d["id"] == choice]
+          if choice != "all": selected=[d for d in selected if d["profile"] == choice]
           if not selected: raise SystemExit("No matching enabled device")
           for d in selected:
               if not Path(d["config"]).is_file(): raise SystemExit("Missing "+d["config"])
