@@ -1,6 +1,6 @@
-# Nokia XG-040G-MD PonWrt 固件
+# Nokia XG-040G PonWrt 固件
 
-仅编译 **Nokia XG-040G-MD（UBI）**，基于 Airoha AN7581 平台。构建源码使用 [1018ji/ponwrt](https://github.com/1018ji/ponwrt) 的 `master` 分支。
+支持 **Nokia XG-040G-MD（UBI，AN7581）** 和 **Nokia XG-040G-MF（UBI，AN7583）**。构建源码使用 [1018ji/ponwrt](https://github.com/1018ji/ponwrt) 的 `master` 分支。
 
 以 PON 管理和基础路由功能为核心，保留 IPv6、LuCI 中文界面及必要的系统工具，并按自用需求扩展硬件加速管理、流量统计、网络代理、文件共享和 USB/存储功能。使用 APK 软件包管理器。
 
@@ -48,10 +48,11 @@
 ## 编译与下载
 
 1. Fork 本仓库。
-2. 在 **Actions → PonWrt Builder → Run workflow** 选择 SSH、Cache 选项并运行。
-3. 成功后到 **Releases** 下载 `.itb` 固件及 `sha256sums`、`config.buildinfo`。失败时到当次运行的 **Artifacts** 查看 `build-logs`。
+2. 在 **Actions → PonWrt Builder → Run workflow** 选择 Device（`all`、`md` 或 `mf`）、SSH 和 Cache 选项。
+3. `all` 默认并行构建 MD/MF；也可单独选择设备。设备由 `config/devices.json` 管理，`max_parallel` 默认 2。
+4. 成功后到 **Releases** 下载按 Profile 命名的 ZIP，包含 Recovery/Sysupgrade ITB、`config.buildinfo` 和 SHA256。失败时到对应设备的 `build-logs-<profile>` Artifact 查看日志。
 
-[构建工作流](.github/workflows/ponwrt-builder.yml) 同一时间只运行一个任务，后续任务排队。Releases 以北京时间命名，与 Actions 运行记录均保留最新 7 条。
+[构建工作流](.github/workflows/ponwrt-builder.yml) 不同 Workflow Run 串行执行，同一 Run 内 Matrix 任务按 `max_parallel` 并行。Releases 以北京时间命名，Release 和 Actions 运行记录均保留最新 7 条。
 
 ### SSH
 
@@ -66,7 +67,7 @@
 | 重新编译 | 仅恢复下载缓存，重新编译并保存其他缓存 | 缓存损坏或需要重建 |
 | 不使用缓存 | 不恢复、不保存 | 排查缓存问题 |
 
-缓存分为下载包、工具链和 ccache 三类，每类保留最新一份。启用缓存保存时，编译失败后也会尝试保存 ccache，便于重试。可在 **Actions → Caches** 查看或删除缓存。外部触发（`repository_dispatch`）按「使用缓存」处理。
+缓存分为下载包、Airoha 工具链和按 Profile 隔离的 ccache。工具链使用 `openwrt-toolchain-airoha-` 前缀及工具链指纹；两个 Runner 各自恢复本地副本。首次并行构建可能同时创建相同 Key，保存步骤容忍竞争失败，不影响本地编译。启用缓存保存时，编译失败后也会尝试保存 ccache，便于重试。可在 **Actions → Caches** 查看或删除缓存。外部触发（`repository_dispatch`）按「使用缓存」处理。
 
 ## DHCP 租约主机名
 
@@ -91,3 +92,12 @@ DHCP 租约主机名功能由 [LuCI 补丁](patches/feeds/luci) 实现。已有�
 ```
 
 主源码补丁位于 `patches/openwrt/`，各 feed 的补丁位于 `patches/feeds/<feed>/`。仅处理 `.patch` 文件，禁用的补丁会跳过。每个源码或 feed 目录独立检查并应用整组补丁；已完整应用的补丁会跳过，冲突或部分应用时停止，不自动重置或丢弃已有修改。上游更新导致冲突时，需适配补丁后重试。
+
+## 多设备配置
+
+- `config/common.config`：从上传的 MD Release `config.buildinfo` 提取公共定制项，移除所有 Target/Subtarget/Profile 选择。
+- `config/an7581.config`、`config/an7583.config`：分别选择 AN7581/AN7583 与 Nokia MD/MF UBI Profile。
+- `config/devices.json`：设备 ID、Profile、Subtarget、配置路径、启用状态和 Matrix 并发上限。
+- `scripts/prepare-config.sh`：合并公共配置与设备配置，之后由 `make defconfig` 解析依赖。
+
+Release 仅收集 Recovery ITB、Sysupgrade ITB 和 `config.buildinfo`；不收集 `preloader.bin`、`bl31-uboot.fip`，继续使用设备上现有的第三方 Bootloader。

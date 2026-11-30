@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "max_parallel": 2,
+  "devices": [
+    {
+      "id": "md",
+      "name": "Nokia XG-040G-MD",
+      "profile": "nokia_xg-040g-md-ubi",
+      "subtarget": "an7581",
+      "config": "config/an7581.config",
+      "enabled": true
+    },
+    {
+      "id": "mf",
+      "name": "Nokia XG-040G-MF",
+      "profile": "nokia_xg-040g-mf-ubi",
+      "subtarget": "an7583",
+      "config": "config/an7583.config",
+      "enabled": true
+    }
+  ]
+}
