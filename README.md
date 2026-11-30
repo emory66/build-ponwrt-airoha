@@ -1,8 +1,15 @@
-# Nokia XG-040G PonWrt 固件
+# Build PonWrt Airoha
 
-支持 **Nokia XG-040G-MD（UBI，AN7581）** 和 **Nokia XG-040G-MF（UBI，AN7583）**。构建源码使用 [1018ji/ponwrt](https://github.com/1018ji/ponwrt) 的 `master` 分支。
+面向 **Airoha 平台设备** 的 PonWrt 固件构建仓库，采用动态设备配置与 GitHub Actions Matrix，支持按设备独立配置、并行编译和统一发布。当前已配置以下设备：
 
-以 PON 管理和基础路由功能为核心，保留 IPv6、LuCI 中文界面及必要的系统工具，并按自用需求扩展硬件加速管理、流量统计、网络代理、文件共享和 USB/存储功能。使用 APK 软件包管理器。
+| 设备 | SoC / Subtarget | Profile |
+| --- | --- | --- |
+| Nokia XG-040G-MD（UBI） | AN7581 / `an7581` | `nokia_xg-040g-md-ubi` |
+| Nokia XG-040G-MF（UBI） | AN7583 / `an7583` | `nokia_xg-040g-mf-ubi` |
+
+构建源码使用 [1018ji/ponwrt](https://github.com/1018ji/ponwrt) 的 `master` 分支。仓库名称中的 **Airoha** 表示构建目标平台范围，不限定于 Nokia XG-040G 系列；后续可通过设备清单扩展其他 Airoha 设备。
+
+当前固件以 Airoha PON 管理和基础路由功能为核心，保留 IPv6、LuCI 中文界面及必要的系统工具，并按自用需求扩展硬件加速管理、流量统计、网络代理、文件共享和 USB/存储功能。使用 APK 软件包管理器。
 
 ![PonWrt 状态页面预览，包含 CPU/PON 温度显示](assets/ponwrt-status-preview-20261023.png)
 
@@ -95,7 +102,7 @@ DHCP 租约主机名功能由 [LuCI 补丁](patches/feeds/luci) 实现。已有�
 
 ## 多设备配置
 
-- `config/common.config`：从上传的 MD Release `config.buildinfo` 提取公共定制项，移除所有 Target/Subtarget/Profile 选择。
+- `config/common.config`：从当前 MD Release `config.buildinfo` 提取公共定制项，移除所有 Target/Subtarget/Profile 选择。新增设备时应确认公共选项在目标 SoC 上均有效。
 - `config/an7581.config`、`config/an7583.config`：分别选择 AN7581/AN7583 与 Nokia MD/MF UBI Profile。
 - `config/devices.json`：设备 ID、Profile、Subtarget、配置路径、启用状态和 Matrix 并发上限。
 - `scripts/prepare-config.sh`：合并公共配置与设备配置，之后由 `make defconfig` 解析依赖。
