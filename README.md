@@ -55,9 +55,8 @@
 ## 编译与下载
 
 1. Fork 本仓库。
-2. 在 **Actions → PonWrt Builder → Run workflow** 选择 Device（`all`、`md` 或 `mf`）、SSH 和 Cache 选项。
-3. `all` 默认并行构建 MD/MF；也可单独选择设备。设备由 `config/devices.json` 管理，`max_parallel` 默认 2。
-4. 成功后到 **Releases** 下载按 Profile 命名的 ZIP，包含 Recovery/Sysupgrade ITB、`config.buildinfo` 和 SHA256。失败时到对应设备的 `build-logs-<profile>` Artifact 查看日志。
+2. 在 **Actions → PonWrt Builder → Run workflow** 的「选择构建设备」中选择 `all`、`nokia_xg-040g-md-ubi` 或 `nokia_xg-040g-mf-ubi`。
+3. 成功后到 **Releases** 下载对应设备的固件 ZIP，包含 Recovery/Sysupgrade ITB、`config.buildinfo` 和 SHA256。
 
 [构建工作流](.github/workflows/ponwrt-builder.yml) 支持多设备构建。Releases 以北京时间命名。
 
