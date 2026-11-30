@@ -291,6 +291,16 @@ jobs:
         run: |
           TAG="$(TZ="$TZ" date +%Y-%m-%d-%H-%M-%S-%3N)"
           gh release create "$TAG" release-assets/*.zip release-assets/sha256sums --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --target "$GITHUB_SHA"
+      - name: Remove old caches
+        if: env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '重新编译'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for PREFIX in openwrt-dl- openwrt-toolchain-airoha- openwrt-ccache-; do
+            gh cache list --key "$PREFIX" --sort created_at --order desc --limit 200 --json id --jq '.[3:][].id' |
+            while read -r ID; do gh cache delete "$ID" || true; done
+          done
       - name: Keep latest 7 releases
         env:
           GH_TOKEN: ${{ github.token }}
