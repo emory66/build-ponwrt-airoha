@@ -298,7 +298,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           for PREFIX in openwrt-dl- openwrt-toolchain-airoha- openwrt-ccache-; do
-            gh cache list --key "$PREFIX" --sort created_at --order desc --limit 200 --json id --jq '.[3:][].id' |
+            gh cache list --limit 1000 --json id,key,createdAt \
+              --jq --arg prefix "$PREFIX" '[.[] | select(.key | startswith($prefix))] | sort_by(.createdAt) | reverse | .[3:][].id' |
             while read -r ID; do gh cache delete "$ID" || true; done
           done
       - name: Keep latest 7 releases
