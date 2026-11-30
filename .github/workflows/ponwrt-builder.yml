@@ -60,6 +60,7 @@ jobs:
           print("max_parallel="+str(int(data.get("max_parallel",2))))
           PY
   build:
+    name: Build ${{ matrix.name }}
     needs: prepare
     runs-on: ubuntu-22.04
     strategy:
