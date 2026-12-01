@@ -50,7 +50,7 @@
 - OpenClash、Nikki 所需的 TUN、TPROXY、Socket 匹配等模块由软件包依赖及 `make defconfig` 处理；未主动选择不代表最终固件不包含这些依赖。
 - 自定义 feeds 见 [`feeds.conf.default`](feeds.conf.default)，额外主题、Bandix 和 Airoha NPU 插件通过 [`diy-part1.sh`](diy-part1.sh) 拉取至 `package/custom/`。
 
-上述内容以仓库当前选择及目标设备默认包为准，最终依赖和软件包清单由 `make defconfig` 及实际构建确定。完整编译选项见 [`.config`](.config)。
+上述内容以仓库当前选择及目标设备默认包为准，最终依赖和软件包清单由 `make defconfig` 及实际构建确定。编译配置由 [`config/common.config`](config/common.config) 与对应设备配置组合生成；实际生效选项以固件产物中的 `config.buildinfo` 为准。
 
 ## 编译与下载
 
