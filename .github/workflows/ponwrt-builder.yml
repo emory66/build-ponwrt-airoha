@@ -199,13 +199,12 @@ jobs:
       - name: Compile tools and toolchain
         id: toolchain-build
         env:
-          CACHE_MATCHED_KEY: ${{ steps.toolchain-cache.outputs.cache-matched-key }}
         run: |
           cd /workdir/openwrt
-          if [ -n "$CACHE_MATCHED_KEY" ]; then find staging_dir/host staging_dir/toolchain-* build_dir/host build_dir/toolchain-* -exec touch -h -d "@$(date +%s)" {} + 2>/dev/null || true; fi
+          find staging_dir/host staging_dir/toolchain-* build_dir/host build_dir/toolchain-* -exec touch -h -d "@$(date +%s)" {} + 2>/dev/null || true
           make -j"$(nproc)" tools/install toolchain/install || make -j1 V=s tools/install toolchain/install
       - name: Save Airoha toolchain
-        if: steps.toolchain-build.outcome == 'success' && (env.CACHE_MODE == '重新编译' || (env.CACHE_MODE == '使用缓存' && steps.toolchain-cache.outputs.cache-matched-key == ''))
+        if: steps.toolchain-build.outcome == 'success' && (env.CACHE_MODE == '重新编译' || (env.CACHE_MODE == '使用缓存' && steps.toolchain-cache.outputs.cache-hit != 'true'))
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
