@@ -100,6 +100,9 @@ jobs:
         restore-keys: |
           openwrt-ccache-an7581-
 
+    - name: Apply source patches
+      run: ./scripts/apply-patches.sh source openwrt
+
     - name: Load custom feeds
       run: |
         [ -e $FEEDS_CONF ] && mv $FEEDS_CONF openwrt/feeds.conf.default
@@ -111,7 +114,7 @@ jobs:
       run: cd openwrt && ./scripts/feeds update -a
 
     - name: Apply feed patches
-      run: ./scripts/apply-feed-patches.sh openwrt/feeds
+      run: ./scripts/apply-patches.sh feeds openwrt/feeds
 
     - name: Install feeds
       run: cd openwrt && ./scripts/feeds install -a
