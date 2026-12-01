@@ -269,7 +269,7 @@ jobs:
   verify-toolchain:
     name: Verify Toolchain Fingerprints
     needs: [prepare, build]
-    if: always() && needs.prepare.result == 'success' && needs.build.result == 'success'
+    if: always() && needs.prepare.result == 'success'
     runs-on: ubuntu-22.04
     steps:
       - name: Download toolchain manifests
@@ -278,6 +278,7 @@ jobs:
           pattern: toolchain-manifest-*
           path: manifests
           merge-multiple: false
+        continue-on-error: true
       - name: Compare fingerprints
         shell: bash
         run: |
@@ -285,7 +286,7 @@ jobs:
           mapfile -t FILES < <(find manifests -type f -name manifest.txt | sort)
           if [ "${#FILES[@]}" -lt 2 ]; then
             echo "## Toolchain Fingerprint" >> "$GITHUB_STEP_SUMMARY"
-            echo "Only one device selected; cross-device comparison skipped." >> "$GITHUB_STEP_SUMMARY"
+            echo "Fewer than two manifests were produced; cross-device comparison skipped." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           FIRST="${FILES[0]}"
