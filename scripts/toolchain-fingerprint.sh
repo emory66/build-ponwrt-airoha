@@ -15,10 +15,7 @@ awk '
     sub(/^# /, "", key)
     sub(/=.*/, "", key)
     sub(/ is not set$/, "", key)
-    if (
-        key ~ /^CONFIG_(ARCH|TARGET_ARCH_PACKAGES|CPU_TYPE|TARGET_OPTIMIZATION|EXTRA_OPTIMIZATION|SOFT_FLOAT|GCC_|BINUTILS_|LIBC($|_)|MUSL($|_)|GLIBC($|_)|TOOLCHAIN|EXTERNAL_TOOLCHAIN|USE_LLVM_HOST|BPF_TOOLCHAIN_)/
-        || key ~ /^CONFIG_USE_(MUSL|GLIBC|UCLIBC)$/
-    ) print line
+    if (key ~ /^CONFIG_(ARCH|TARGET_ARCH_PACKAGES|CPU_TYPE|TARGET_OPTIMIZATION|EXTRA_OPTIMIZATION|SOFT_FLOAT|GCC_|BINUTILS_|LIBC($|_)|MUSL($|_)|GLIBC($|_)|TOOLCHAIN|EXTERNAL_TOOLCHAIN|USE_LLVM_HOST|BPF_TOOLCHAIN_)/ || key ~ /^CONFIG_USE_(MUSL|GLIBC|UCLIBC)$/) print line
 }
 ' .config | LC_ALL=C sort -u > "$OUT/toolchain-config.txt"
 git ls-tree -r HEAD -- tools toolchain include rules.mk target/linux/airoha > "$OUT/toolchain-source-tree.txt"
