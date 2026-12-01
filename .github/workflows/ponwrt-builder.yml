@@ -208,7 +208,6 @@ jobs:
             openwrt-toolchain-airoha-v2-${{ steps.toolchain.outputs.fingerprint }}-${{ matrix.profile }}-
       - name: Compile tools and toolchain
         id: toolchain-build
-        env:
         run: |
           cd /workdir/openwrt
           find staging_dir/host staging_dir/toolchain-* build_dir/host build_dir/toolchain-* -exec touch -h -d "@$(date +%s)" {} + 2>/dev/null || true
