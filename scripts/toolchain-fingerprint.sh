@@ -22,7 +22,12 @@ git ls-tree -r HEAD -- tools toolchain include rules.mk target/linux/airoha > "$
 git diff --binary HEAD -- tools toolchain include rules.mk target/linux/airoha > "$OUT/toolchain-source-diff.patch"
 SOURCE_TREE_HASH=$(sha256sum "$OUT/toolchain-source-tree.txt" | cut -d' ' -f1)
 SOURCE_DIFF_HASH=$(sha256sum "$OUT/toolchain-source-diff.patch" | cut -d' ' -f1)
-PATCH_HASH=$(find "$GITHUB_WORKSPACE/$BUILD_REPO_DIR/patches/openwrt" -type f -name '*.patch' -print0 2>/dev/null | sort -z | xargs -0 -r sha256sum | sha256sum | cut -d' ' -f1)
+BUILD_REPO_PATH="$BUILD_REPO_DIR"
+case "$BUILD_REPO_PATH" in
+  /*) ;;
+  *) BUILD_REPO_PATH="$GITHUB_WORKSPACE/$BUILD_REPO_PATH" ;;
+esac
+PATCH_HASH=$(find "$BUILD_REPO_PATH/patches/openwrt" -type f -name '*.patch' -print0 2>/dev/null | sort -z | xargs -0 -r sha256sum | sha256sum | cut -d' ' -f1)
 {
   . /etc/os-release
   echo "HOST_OS=$ID:$VERSION_ID"
