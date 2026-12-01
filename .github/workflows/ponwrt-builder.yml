@@ -33,7 +33,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  validate:
+    name: Validate workflow and scripts
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: build-repo
+      - name: Check YAML, shell syntax and device metadata
+        run: bash build-repo/scripts/validate-workflow.sh
+
   prepare:
+    needs: validate
     name: Prepare pinned source and device configs
     runs-on: ubuntu-22.04
     outputs:
