@@ -1,8 +1,15 @@
-# Nokia XG-040G-MD PonWrt 固件
+# Build PonWrt Airoha
 
-仅编译 **Nokia XG-040G-MD（UBI）**，基于 Airoha AN7581 平台。构建源码使用 [1018ji/ponwrt](https://github.com/1018ji/ponwrt) 的 `master` 分支。
+面向 **Airoha 平台设备** 的 PonWrt 固件构建仓库。当前已配置以下设备：
 
-以 PON 管理和基础路由功能为核心，保留 IPv6、LuCI 中文界面及必要的系统工具，并按自用需求扩展硬件加速管理、流量统计、网络代理、文件共享和 USB/存储功能。使用 APK 软件包管理器。
+| 设备 | SoC / Subtarget | Profile |
+| --- | --- | --- |
+| Nokia XG-040G-MD（UBI） | AN7581 / `an7581` | `nokia_xg-040g-md-ubi` |
+| Nokia XG-040G-MF（UBI） | AN7583 / `an7583` | `nokia_xg-040g-mf-ubi` |
+
+构建源码使用 [1018ji/ponwrt](https://github.com/1018ji/ponwrt) 的 `master` 分支。仓库面向 Airoha 平台，后续可扩展支持其他 Airoha 设备。
+
+当前固件以 Airoha PON 管理和基础路由功能为核心，保留 IPv6、LuCI 中文界面及必要的系统工具，并按自用需求扩展硬件加速管理、流量统计、网络代理、文件共享和 USB/存储功能。使用 APK 软件包管理器。
 
 ![PonWrt 状态页面预览，包含 CPU/PON 温度显示](assets/ponwrt-status-preview-20261023.png)
 
@@ -48,25 +55,10 @@
 ## 编译与下载
 
 1. Fork 本仓库。
-2. 在 **Actions → PonWrt Builder → Run workflow** 选择 SSH、Cache 选项并运行。
-3. 成功后到 **Releases** 下载 `.itb` 固件及 `sha256sums`、`config.buildinfo`。失败时到当次运行的 **Artifacts** 查看 `build-logs`。
+2. 在 **Actions → PonWrt Builder → Run workflow** 的「选择构建设备」中选择 `all`、`nokia_xg-040g-md-ubi` 或 `nokia_xg-040g-mf-ubi`。
+3. 成功后到 **Releases** 下载对应设备的固件 ZIP，包含 Recovery/Sysupgrade ITB、`config.buildinfo` 和 SHA256。
 
-[构建工作流](.github/workflows/ponwrt-builder.yml) 同一时间只运行一个任务，后续任务排队。Releases 以北京时间命名，与 Actions 运行记录均保留最新 7 条。
-
-### SSH
-
-默认选择「否」。选择「是」后，从 **Setup SSH session** 步骤日志复制连接命令，后台编译会继续运行。仅允许触发任务的账号使用其 GitHub 公钥连接，需先在 **Settings → SSH and GPG keys** 配置公钥。源码目录为 `/workdir/openwrt`，调试完成后执行 `exit` 关闭会话。
-
-### Cache
-
-| 选项 | 缓存行为 | 用途 |
-| --- | --- | --- |
-| 使用缓存（默认） | 恢复并保存 | 日常编译 |
-| 只读缓存 | 仅恢复，不保存 | 临时测试 |
-| 重新编译 | 仅恢复下载缓存，重新编译并保存其他缓存 | 缓存损坏或需要重建 |
-| 不使用缓存 | 不恢复、不保存 | 排查缓存问题 |
-
-缓存分为下载包、工具链和 ccache 三类，每类保留最新一份。启用缓存保存时，编译失败后也会尝试保存 ccache，便于重试。可在 **Actions → Caches** 查看或删除缓存。外部触发（`repository_dispatch`）按「使用缓存」处理。
+[构建工作流](.github/workflows/ponwrt-builder.yml) 支持多设备构建。Releases 以北京时间命名。
 
 ## DHCP 租约主机名
 
