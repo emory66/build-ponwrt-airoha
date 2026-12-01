@@ -1,0 +1,17 @@
+diff --git a/package/emortal/automount/Makefile b/package/emortal/automount/Makefile
+--- a/package/emortal/automount/Makefile
++++ b/package/emortal/automount/Makefile
+@@ -10,4 +10,4 @@
+ PKG_NAME:=automount
+ PKG_FLAGS:=nonshared
+-PKG_RELEASE:=10
++PKG_RELEASE:=11
+ 
+@@ -29,6 +29,6 @@ define Package/automount
+     +kmod-fs-ext4 \
+     +kmod-fs-exfat \
+-    +kmod-fs-ntfs \
++    +kmod-fs-ntfs3 \
+     +kmod-fs-vfat
+   PKGARCH:=all
+ endef

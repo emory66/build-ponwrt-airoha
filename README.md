@@ -19,7 +19,7 @@
 | --- | --- |
 | 镜像 | Initramfs 使用 ZSTD 压缩，保留 SquashFS 根文件系统 |
 | 设备功能 | 保留 PON 管理，精简无线功能 |
-| USB 与存储 | 显式启用 USB 3.0、USB Storage、UAS、block-mount，以及 EXT4、exFAT、FAT32 和相关字符编码模块 |
+| USB 与存储 | 显式启用 USB 3.0、USB Storage、UAS、block-mount、automount 自动挂载，以及 EXT4、exFAT、FAT32 和相关字符编码模块 |
 | 网络扩展 | 集成 Nikki、OpenClash、ZeroTier、UPnP、ARP 绑定及网络唤醒 |
 | DNS/DHCP | 使用 dnsmasq-full，保留 DHCP、DHCPv6、nftset；关闭 DNSSEC、权威 DNS、conntrack 和 TFTP 扩展 |
 | 加密与 TLS | 启用 OpenSSL 速度及汇编优化、ChaCha20-Poly1305 优先策略，保留旧版 API 兼容；精简错误信息、ENGINE 及部分旧算法 |
