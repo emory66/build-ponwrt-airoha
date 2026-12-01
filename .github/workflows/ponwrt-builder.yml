@@ -208,10 +208,8 @@ jobs:
             openwrt-toolchain-airoha-v2-${{ steps.toolchain.outputs.fingerprint }}-${{ matrix.profile }}-
       - name: Compile tools and toolchain
         id: toolchain-build
-        run: |
-          cd /workdir/openwrt
-          find staging_dir/host staging_dir/toolchain-* build_dir/host build_dir/toolchain-* -exec touch -h -d "@$(date +%s)" {} + 2>/dev/null || true
-          make -j"$(nproc)" tools/install toolchain/install || make -j1 V=s tools/install toolchain/install
+        working-directory: /workdir/openwrt
+        run: find staging_dir/host staging_dir/toolchain-* build_dir/host build_dir/toolchain-* -exec touch -h -d "@$(date +%s)" {} + 2>/dev/null || true; make -j"$(nproc)" tools/install toolchain/install || make -j1 V=s tools/install toolchain/install
       - name: Save Airoha toolchain
         if: steps.toolchain-build.outcome == 'success' && (env.CACHE_MODE == '重新编译' || (env.CACHE_MODE == '使用缓存' && steps.toolchain-cache-check.outputs.exists != 'true'))
         continue-on-error: true
