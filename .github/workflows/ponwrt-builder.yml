@@ -168,6 +168,12 @@ jobs:
         with:
           path: /workdir/openwrt/dl
           key: ${{ needs.prepare.outputs.dl_key }}
+      - name: Setup SSH
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.SSH == '是' }}
+        uses: owenthereal/action-upterm@v2
+        with:
+          detached: true
+          limit-access-to-actor: true
       - name: Compute shared toolchain cache key
         id: cache-key
         env:
@@ -295,6 +301,12 @@ jobs:
           path: /workdir/openwrt/.ccache
           key: openwrt-ccache-${{ matrix.profile }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: openwrt-ccache-${{ matrix.profile }}-
+      - name: Setup SSH
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.SSH == '是' }}
+        uses: owenthereal/action-upterm@v2
+        with:
+          detached: true
+          limit-access-to-actor: true
       - name: Compile firmware
         id: compile
         run: |
@@ -386,6 +398,7 @@ jobs:
           SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
           FINGERPRINT: ${{ needs.prepare.outputs.fingerprint }}
           FEEDS_LOCK_SHA: ${{ needs.prepare.outputs.feeds_lock_sha }}
+          DEVICE_SELECTION: ${{ inputs.Device || 'all' }}
         run: |
           cat > "$RUNNER_TEMP/notes.md" <<EOF
           ## Build information
@@ -394,6 +407,7 @@ jobs:
           - OpenWrt commit: $SOURCE_COMMIT
           - Workflow repository commit: $GITHUB_SHA
           - Feeds/custom package lock SHA256: $FEEDS_LOCK_SHA
+          - Device selection: $DEVICE_SELECTION
           - Shared toolchain fingerprint: $FINGERPRINT
 
           Each profile ZIP contains Recovery ITB, Sysupgrade ITB, config.buildinfo and per-device SHA256. Preloader and BL31/U-Boot FIP are intentionally excluded.
