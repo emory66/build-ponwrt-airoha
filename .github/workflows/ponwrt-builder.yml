@@ -144,7 +144,15 @@ jobs:
           BUILD_REPO_DIR: ${{ github.workspace }}/build-repo
           OPENWRT_DIR: /workdir/openwrt
           SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
-        run: bash build-repo/scripts/prepare-source.sh apply "$SOURCE_COMMIT" "$RUNNER_TEMP/prepared/source-lock.tsv"
+        run: |
+          set -euo pipefail
+          LOCK_FILE="$GITHUB_WORKSPACE/prepared/source-lock.tsv"
+          test -s "$LOCK_FILE" || {
+            echo "::error::Prepared source lock file is missing: $LOCK_FILE"
+            find "$GITHUB_WORKSPACE/prepared" -maxdepth 2 -type f -print || true
+            exit 1
+          }
+          bash build-repo/scripts/prepare-source.sh apply "$SOURCE_COMMIT" "$LOCK_FILE"
       - name: Restore prepared toolchain config and verify fingerprint
         env:
           PRIMARY_PROFILE: ${{ needs.prepare.outputs.primary_profile }}
@@ -255,7 +263,15 @@ jobs:
           BUILD_REPO_DIR: ${{ github.workspace }}/build-repo
           OPENWRT_DIR: /workdir/openwrt
           SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
-        run: bash build-repo/scripts/prepare-source.sh apply "$SOURCE_COMMIT" "$RUNNER_TEMP/prepared/source-lock.tsv"
+        run: |
+          set -euo pipefail
+          LOCK_FILE="$GITHUB_WORKSPACE/prepared/source-lock.tsv"
+          test -s "$LOCK_FILE" || {
+            echo "::error::Prepared source lock file is missing: $LOCK_FILE"
+            find "$GITHUB_WORKSPACE/prepared" -maxdepth 2 -type f -print || true
+            exit 1
+          }
+          bash build-repo/scripts/prepare-source.sh apply "$SOURCE_COMMIT" "$LOCK_FILE"
       - name: Restore exact device config and verify fingerprint
         env:
           BUILD_REPO_DIR: ${{ github.workspace }}/build-repo
