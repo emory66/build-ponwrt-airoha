@@ -1,6 +1,5 @@
 name: PonWrt Builder
 on:
-  repository_dispatch:
   workflow_dispatch:
     inputs:
       Device:
@@ -22,8 +21,6 @@ on:
 env:
   REPO_URL: https://github.com/1018ji/ponwrt
   REPO_BRANCH: master
-  IMMORTALWRT_URL: https://github.com/immortalwrt/immortalwrt
-  PONWRT_URL: https://github.com/pbs05/ponwrt
   TZ: Asia/Shanghai
   CACHE_MODE: ${{ inputs.Cache || '使用缓存' }}
   CCACHE_COMPILERCHECK: '%compiler% -dumpmachine; %compiler% -dumpversion'
@@ -34,166 +31,145 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
+
 jobs:
   prepare:
+    name: Prepare pinned source and device configs
     runs-on: ubuntu-22.04
     outputs:
       matrix: ${{ steps.devices.outputs.matrix }}
+      primary_profile: ${{ steps.devices.outputs.primary_profile }}
       max_parallel: ${{ steps.devices.outputs.max_parallel }}
       source_commit: ${{ steps.source.outputs.commit }}
+      fingerprint: ${{ steps.configs.outputs.fingerprint }}
+      dl_key: ${{ steps.configs.outputs.dl_key }}
+      feeds_lock_sha: ${{ steps.configs.outputs.feeds_lock_sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: build-repo
       - name: Resolve OpenWrt source commit
         id: source
+        working-directory: build-repo
         run: |
+          set -euo pipefail
           COMMIT=$(git ls-remote "$REPO_URL" "refs/heads/$REPO_BRANCH" | awk 'NR==1 {print $1}')
-          test -n "$COMMIT"
+          test "${#COMMIT}" -eq 40
           echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
-      - id: devices
+      - name: Resolve selected devices
+        id: devices
+        working-directory: build-repo
         env:
           DEVICE_SELECTION: ${{ inputs.Device || 'all' }}
         run: |
+          set -euo pipefail
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
           from pathlib import Path
           data=json.loads(Path("config/devices.json").read_text())
           selected=[d for d in data["devices"] if d.get("enabled", True)]
           choice=os.environ["DEVICE_SELECTION"]
-          if choice != "all": selected=[d for d in selected if d["profile"] == choice]
-          if not selected: raise SystemExit("No matching enabled device")
+          if choice != "all":
+              selected=[d for d in selected if d["profile"] == choice]
+          if not selected:
+              raise SystemExit("No matching enabled device")
           for d in selected:
-              if not Path(d["config"]).is_file(): raise SystemExit("Missing "+d["config"])
+              if not Path(d["config"]).is_file():
+                  raise SystemExit("Missing device config: "+d["config"])
           print("matrix="+json.dumps({"include":selected},separators=(",",":")))
-          print("max_parallel="+str(int(data.get("max_parallel",2))))
+          print("primary_profile="+selected[0]["profile"])
+          print("max_parallel="+str(max(1, int(data.get("max_parallel", 2)))))
+          print("profiles="+",".join(d["profile"] for d in selected))
           PY
-  build:
-    name: Build ${{ matrix.name }}
+      - name: Install build dependencies
+        run: bash build-repo/scripts/install-build-deps.sh
+      - name: Prepare source and capture immutable Feeds lock
+        env:
+          BUILD_REPO_DIR: ${{ github.workspace }}/build-repo
+          OPENWRT_DIR: /workdir/openwrt
+          SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+        run: bash build-repo/scripts/prepare-source.sh capture "$SOURCE_COMMIT" "$RUNNER_TEMP/source-lock.tsv"
+      - name: Generate final configs, fingerprints and download cache
+        id: configs
+        env:
+          BUILD_REPO_DIR: ${{ github.workspace }}/build-repo
+          OPENWRT_DIR: /workdir/openwrt
+          DEVICE_PROFILES: ${{ steps.devices.outputs.profiles }}
+          SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+        run: bash build-repo/scripts/prepare-device-configs.sh
+      - name: Save merged download cache
+        if: env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '重新编译'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: /workdir/openwrt/dl
+          key: ${{ steps.configs.outputs.dl_key }}
+      - name: Upload prepared inputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: prepared-inputs-${{ github.run_id }}
+          path: ${{ runner.temp }}/prepared/
+          if-no-files-found: error
+          retention-days: 2
+
+  toolchain:
+    name: Build shared Airoha toolchain
     needs: prepare
     runs-on: ubuntu-22.04
-    strategy:
-      fail-fast: false
-      max-parallel: ${{ fromJSON(needs.prepare.outputs.max_parallel) }}
-      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
-    env:
-      DEVICE_PROFILE: ${{ matrix.profile }}
-      SUBTARGET: ${{ matrix.subtarget }}
-      DEVICE_CONFIG: ${{ matrix.config }}
-      SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
+    outputs:
+      cache_key: ${{ steps.cache-key.outputs.key }}
     steps:
       - uses: actions/checkout@v4
         with:
           path: build-repo
-      - name: Initialization environment
+      - uses: actions/download-artifact@v4
+        with:
+          name: prepared-inputs-${{ github.run_id }}
+          path: prepared
+      - name: Install build dependencies
+        run: bash build-repo/scripts/install-build-deps.sh
+      - name: Recreate pinned OpenWrt source and feeds
         env:
-          DEBIAN_FRONTEND: noninteractive
+          BUILD_REPO_DIR: ${{ github.workspace }}/build-repo
+          OPENWRT_DIR: /workdir/openwrt
+          SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
+        run: bash build-repo/scripts/prepare-source.sh apply "$SOURCE_COMMIT" "$RUNNER_TEMP/prepared/source-lock.tsv"
+      - name: Restore prepared toolchain config and verify fingerprint
+        env:
+          PRIMARY_PROFILE: ${{ needs.prepare.outputs.primary_profile }}
+          EXPECTED_FINGERPRINT: ${{ needs.prepare.outputs.fingerprint }}
+          SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
+          BUILD_REPO_DIR: ${{ github.workspace }}/build-repo
+          OPENWRT_DIR: /workdir/openwrt
+          MANIFEST_DIR: ${{ runner.temp }}/verify-manifest
         run: |
-          echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
-          sudo rm -rf /etc/apt/sources.list.d/* /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo docker image prune --all --force
-          sudo -E apt-get -qq update
-          sudo -E apt-get -qq install ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-multilib g++-multilib git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev libssl-dev libtool lrzsz mkisofs msmtp ninja-build p7zip p7zip-full patch pkgconf python2.7 python3 python3-pyelftools python3-setuptools qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev
-          sudo -E apt-get -qq autoremove --purge
-          sudo -E apt-get -qq clean
-          sudo timedatectl set-timezone "$TZ"
-          sudo mkdir -p /workdir && sudo chown "$USER:$GROUPS" /workdir
-      - name: Clone source
-        working-directory: /workdir
-        run: |
-          git clone "$REPO_URL" -b "$REPO_BRANCH" openwrt
-          git -C openwrt checkout --detach "$SOURCE_COMMIT"
-          test "$(git -C openwrt rev-parse HEAD)" = "$SOURCE_COMMIT"
-          find openwrt/tools openwrt/toolchain -exec touch -h -d @1600000000 {} +
+          set -euo pipefail
+          cp "prepared/configs/$PRIMARY_PROFILE.config" /workdir/openwrt/.config
+          export DEVICE_PROFILE="$PRIMARY_PROFILE"
+          export SUBTARGET="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(next(x["subtarget"] for x in d["devices"] if x["profile"]==sys.argv[2]))' build-repo/config/devices.json "$PRIMARY_PROFILE")"
+          mkdir -p "$MANIFEST_DIR"
+          bash build-repo/scripts/toolchain-fingerprint.sh
+          ACTUAL=$(sed -n 's/^fingerprint=//p' "$MANIFEST_DIR/manifest.txt")
+          [ "$ACTUAL" = "$EXPECTED_FINGERPRINT" ] || { echo "Toolchain fingerprint changed between jobs: expected $EXPECTED_FINGERPRINT, got $ACTUAL" >&2; exit 1; }
       - name: Restore download cache
         if: env.CACHE_MODE != '不使用缓存'
         uses: actions/cache/restore@v4
         with:
           path: /workdir/openwrt/dl
-          key: openwrt-dl-empty-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: openwrt-dl-
-      - name: Restore ccache
-        if: env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '只读缓存'
-        uses: actions/cache/restore@v4
-        with:
-          path: /workdir/openwrt/.ccache
-          key: openwrt-ccache-${{ matrix.profile }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: openwrt-ccache-${{ matrix.profile }}-
-      - name: Apply source patches
-        run: ./build-repo/scripts/apply-patches.sh source /workdir/openwrt
-      - name: Load feeds
-        run: |
-          cp build-repo/feeds.conf.default /workdir/openwrt/feeds.conf.default
-          cd /workdir/openwrt
-          bash "$GITHUB_WORKSPACE/build-repo/diy-part1.sh"
-      - name: Update feeds
-        working-directory: /workdir/openwrt
-        run: ./scripts/feeds update -a
-      - name: Apply feed patches
-        run: ./build-repo/scripts/apply-patches.sh feeds /workdir/openwrt/feeds
-      - name: Install feeds
-        working-directory: /workdir/openwrt
-        run: ./scripts/feeds install -a
-      - name: Prepare device config
+          key: ${{ needs.prepare.outputs.dl_key }}
+      - name: Compute shared toolchain cache key
+        id: cache-key
         env:
-          DEVICE_CONFIG: build-repo/${{ matrix.config }}
-          COMMON_CONFIG: build-repo/config/common.config
-          OPENWRT_DIR: /workdir/openwrt
+          FINGERPRINT: ${{ needs.prepare.outputs.fingerprint }}
         run: |
-          [ ! -d build-repo/files ] || cp -a build-repo/files /workdir/openwrt/files
-          bash build-repo/scripts/prepare-config.sh
-          cd /workdir/openwrt
-          bash "$GITHUB_WORKSPACE/build-repo/diy-part2.sh"
-          sed -i '/^CONFIG_BUILD_LOG=/d; /^# CONFIG_BUILD_LOG is not set$/d' .config
-          echo CONFIG_BUILD_LOG=y >> .config
-          sed -i '/^CONFIG_DEVEL=/d; /^# CONFIG_DEVEL is not set$/d; /^CONFIG_CCACHE=/d; /^# CONFIG_CCACHE is not set$/d' .config
-          if [ "$CACHE_MODE" = '不使用缓存' ]; then
-            printf '# CONFIG_CCACHE is not set\n' >> .config
-          else
-            printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> .config
-          fi
-      - name: Defconfig and download
-        id: package
-        run: |
-          cd /workdir/openwrt
-          make defconfig
-          grep -Fqx "CONFIG_TARGET_SUBTARGET=\"$SUBTARGET\"" .config
-          grep -Fqx "CONFIG_TARGET_DEVICE_airoha_${SUBTARGET}_DEVICE_${DEVICE_PROFILE}=y" .config
-          make download -j"$(nproc)"
-          find dl -size -1024c -exec rm -f {} +
-          echo "dl_key=openwrt-dl-$(find dl -type f -printf '%P %s\n' | LC_ALL=C sort | sha256sum | cut -c1-20)" >> "$GITHUB_OUTPUT"
-      - name: Save download cache
-        if: (env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '重新编译') && steps.package.outputs.dl_key != ''
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: /workdir/openwrt/dl
-          key: ${{ steps.package.outputs.dl_key }}
-      - name: Setup SSH
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.SSH == '是' }}
-        uses: owenthereal/action-upterm@v2
-        with:
-          detached: true
-          limit-access-to-actor: true
-      - name: Generate Airoha toolchain manifest
-        id: toolchain
-        run: bash build-repo/scripts/toolchain-fingerprint.sh
-      - name: Upload toolchain manifest
-        uses: actions/upload-artifact@v4
-        with:
-          name: toolchain-manifest-${{ matrix.profile }}
-          path: ${{ runner.temp }}/toolchain-manifest/
-          if-no-files-found: error
-          retention-days: 7
-      - name: Check Airoha toolchain cache versions
-        id: toolchain-cache-check
-        if: env.CACHE_MODE == '使用缓存'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          PREFIX="openwrt-toolchain-airoha-v2-${{ steps.toolchain.outputs.fingerprint }}-${{ matrix.profile }}-"
-          EXISTS=$(gh cache list --limit 1000 --json key | jq --arg prefix "$PREFIX" 'any(.[]; .key | startswith($prefix))')
-          echo "exists=$EXISTS" >> "$GITHUB_OUTPUT"
-      - name: Restore Airoha toolchain
+          set -euo pipefail
+          case "$CACHE_MODE" in
+            '使用缓存'|'只读缓存') KEY="openwrt-toolchain-airoha-v3-$FINGERPRINT" ;;
+            '重新编译'|'不使用缓存') KEY="openwrt-toolchain-airoha-v3-$FINGERPRINT-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ;;
+            *) echo "Unknown cache mode: $CACHE_MODE" >&2; exit 2 ;;
+          esac
+          echo "key=$KEY" >> "$GITHUB_OUTPUT"
+      - name: Restore shared toolchain cache
         id: toolchain-cache
         if: env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '只读缓存'
         uses: actions/cache/restore@v4
@@ -203,16 +179,21 @@ jobs:
             /workdir/openwrt/staging_dir/toolchain-*
             /workdir/openwrt/build_dir/host
             /workdir/openwrt/build_dir/toolchain-*
-          key: openwrt-toolchain-airoha-v2-${{ steps.toolchain.outputs.fingerprint }}-${{ matrix.profile }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            openwrt-toolchain-airoha-v2-${{ steps.toolchain.outputs.fingerprint }}-${{ matrix.profile }}-
-      - name: Compile tools and toolchain
+          key: ${{ steps.cache-key.outputs.key }}
+      - name: Require cache in read-only mode
+        if: env.CACHE_MODE == '只读缓存' && steps.toolchain-cache.outputs.cache-hit != 'true'
+        run: |
+          echo "Read-only cache mode requested, but no exact shared toolchain cache exists." >&2
+          exit 1
+      - name: Compile shared tools and toolchain
         id: toolchain-build
+        if: env.CACHE_MODE == '重新编译' || env.CACHE_MODE == '不使用缓存' || steps.toolchain-cache.outputs.cache-hit != 'true'
         working-directory: /workdir/openwrt
-        run: find staging_dir/host staging_dir/toolchain-* build_dir/host build_dir/toolchain-* -exec touch -h -d "@$(date +%s)" {} + 2>/dev/null || true; make -j"$(nproc)" tools/install toolchain/install || make -j1 V=s tools/install toolchain/install
-      - name: Save Airoha toolchain
-        if: steps.toolchain-build.outcome == 'success' && (env.CACHE_MODE == '重新编译' || (env.CACHE_MODE == '使用缓存' && steps.toolchain-cache-check.outputs.exists != 'true'))
-        continue-on-error: true
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" tools/install toolchain/install || make -j1 V=s tools/install toolchain/install
+      - name: Save shared toolchain cache
+        if: steps.toolchain-build.outcome == 'success' && env.CACHE_MODE != '只读缓存'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -220,14 +201,96 @@ jobs:
             /workdir/openwrt/staging_dir/toolchain-*
             /workdir/openwrt/build_dir/host
             /workdir/openwrt/build_dir/toolchain-*
-          key: openwrt-toolchain-airoha-v2-${{ steps.toolchain.outputs.fingerprint }}-${{ matrix.profile }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ steps.cache-key.outputs.key }}
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: [prepare, toolchain]
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.prepare.outputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    env:
+      DEVICE_PROFILE: ${{ matrix.profile }}
+      SUBTARGET: ${{ matrix.subtarget }}
+      SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
+      EXPECTED_FINGERPRINT: ${{ needs.prepare.outputs.fingerprint }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: build-repo
+      - uses: actions/download-artifact@v4
+        with:
+          name: prepared-inputs-${{ github.run_id }}
+          path: prepared
+      - name: Install build dependencies
+        run: bash build-repo/scripts/install-build-deps.sh
+      - name: Recreate pinned OpenWrt source and feeds
+        env:
+          BUILD_REPO_DIR: ${{ github.workspace }}/build-repo
+          OPENWRT_DIR: /workdir/openwrt
+          SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
+        run: bash build-repo/scripts/prepare-source.sh apply "$SOURCE_COMMIT" "$RUNNER_TEMP/prepared/source-lock.tsv"
+      - name: Restore exact device config and verify fingerprint
+        env:
+          BUILD_REPO_DIR: ${{ github.workspace }}/build-repo
+          OPENWRT_DIR: /workdir/openwrt
+          MANIFEST_DIR: ${{ runner.temp }}/verify-manifest
+        run: |
+          set -euo pipefail
+          cp "prepared/configs/$DEVICE_PROFILE.config" /workdir/openwrt/.config
+          mkdir -p "$MANIFEST_DIR"
+          bash build-repo/scripts/toolchain-fingerprint.sh
+          ACTUAL=$(sed -n 's/^fingerprint=//p' "$MANIFEST_DIR/manifest.txt")
+          [ "$ACTUAL" = "$EXPECTED_FINGERPRINT" ] || { echo "Build fingerprint mismatch: expected $EXPECTED_FINGERPRINT, got $ACTUAL" >&2; exit 1; }
+      - name: Restore merged download cache
+        if: env.CACHE_MODE != '不使用缓存'
+        uses: actions/cache/restore@v4
+        with:
+          path: /workdir/openwrt/dl
+          key: ${{ needs.prepare.outputs.dl_key }}
+      - name: Restore shared toolchain cache
+        id: shared-toolchain
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /workdir/openwrt/staging_dir/host
+            /workdir/openwrt/staging_dir/toolchain-*
+            /workdir/openwrt/build_dir/host
+            /workdir/openwrt/build_dir/toolchain-*
+          key: ${{ needs.toolchain.outputs.cache_key }}
+      - name: Verify shared toolchain cache restored
+        run: |
+          set -euo pipefail
+          [ "${{ steps.shared-toolchain.outputs.cache-hit }}" = true ]
+          [ -d /workdir/openwrt/staging_dir/host ]
+          compgen -G '/workdir/openwrt/staging_dir/toolchain-*' >/dev/null
+      - name: Restore ccache
+        if: env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '只读缓存'
+        uses: actions/cache/restore@v4
+        with:
+          path: /workdir/openwrt/.ccache
+          key: openwrt-ccache-${{ matrix.profile }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: openwrt-ccache-${{ matrix.profile }}-
       - name: Compile firmware
         id: compile
         run: |
+          set -euo pipefail
           cd /workdir/openwrt
+          JOB_START=$(date +%s)
           DEADLINE=$((JOB_START + 6 * 3600 - 20 * 60))
-          run() { LEFT=$((DEADLINE - $(date +%s))); [ "$LEFT" -gt 0 ] || return 124; timeout -k 60 "$LEFT" "$@"; }
-          run make -j"$(nproc)" || { RC=$?; [ "$RC" -eq 124 ] && exit 1; run make -j1 V=s; }
+          run_make() {
+            local left
+            left=$((DEADLINE - $(date +%s)))
+            [ "$left" -gt 0 ] || return 124
+            timeout -k 60 "$left" make "$@"
+          }
+          run_make -j"$(nproc)" || {
+            rc=$?
+            [ "$rc" -ne 124 ] || exit 1
+            run_make -j1 V=s
+          }
       - name: Collect firmware
         if: success() && steps.compile.outcome == 'success'
         run: |
@@ -236,12 +299,16 @@ jobs:
           DEST="$RUNNER_TEMP/release/$DEVICE_PROFILE"
           mkdir -p "$DEST"
           shopt -s nullglob
-          recovery=0; sysupgrade=0
+          recovery=0
+          sysupgrade=0
           for f in "$SRC"/*.itb; do
-            n=$(basename "$f")
-            case "$n" in *recovery*.itb) cp "$f" "$DEST/"; recovery=1;; *sysupgrade*.itb) cp "$f" "$DEST/"; sysupgrade=1;; esac
+            name=$(basename "$f")
+            case "$name" in
+              *recovery*.itb) cp "$f" "$DEST/"; recovery=1 ;;
+              *sysupgrade*.itb) cp "$f" "$DEST/"; sysupgrade=1 ;;
+            esac
           done
-          [ "$recovery" = 1 ] && [ "$sysupgrade" = 1 ] || { echo "Required recovery/sysupgrade ITB missing" >&2; exit 1; }
+          [ "$recovery" -eq 1 ] && [ "$sysupgrade" -eq 1 ] || { echo "Required recovery/sysupgrade ITB missing in $SRC" >&2; exit 1; }
           cp "$SRC/config.buildinfo" "$DEST/"
           (cd "$DEST" && sha256sum *.itb config.buildinfo > sha256sums)
       - uses: actions/upload-artifact@v4
@@ -251,19 +318,11 @@ jobs:
           path: ${{ runner.temp }}/release/${{ matrix.profile }}
           if-no-files-found: error
           retention-days: 7
-      - name: Upload build logs
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-logs-${{ matrix.profile }}
-          path: /workdir/openwrt/logs
-          if-no-files-found: ignore
-          retention-days: 7
       - name: Show ccache statistics
         if: always() && env.CACHE_MODE != '不使用缓存'
         run: '[ -x /workdir/openwrt/staging_dir/host/bin/ccache ] && CCACHE_DIR=/workdir/openwrt/.ccache /workdir/openwrt/staging_dir/host/bin/ccache -s || true'
       - name: Save ccache
-        if: always() && steps.toolchain-build.outcome != 'skipped' && (env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '重新编译')
+        if: always() && (env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '重新编译')
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
@@ -273,57 +332,9 @@ jobs:
         if: always()
         run: df -hT
 
-  verify-toolchain:
-    name: Verify Toolchain Fingerprints
-    needs: [prepare, build]
-    if: always() && needs.prepare.result == 'success'
-    runs-on: ubuntu-22.04
-    steps:
-      - name: Download toolchain manifests
-        uses: actions/download-artifact@v4
-        with:
-          pattern: toolchain-manifest-*
-          path: manifests
-          merge-multiple: false
-        continue-on-error: true
-      - name: Compare fingerprints
-        shell: bash
-        run: |
-          set -euo pipefail
-          mapfile -t FILES < <(find manifests -type f -name manifest.txt | sort)
-          if [ "${#FILES[@]}" -lt 2 ]; then
-            echo "## Toolchain Fingerprint" >> "$GITHUB_STEP_SUMMARY"
-            echo "Fewer than two manifests were produced; cross-device comparison skipped." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          FIRST="${FILES[0]}"
-          FIRST_FP=$(sed -n 's/^fingerprint=//p' "$FIRST")
-          MATCH=true
-          {
-            echo "## Toolchain Fingerprint Comparison"
-            echo "| Profile | Fingerprint | Result |"
-            echo "|---|---|---|"
-          } >> "$GITHUB_STEP_SUMMARY"
-          for FILE in "${FILES[@]}"; do
-            PROFILE=$(sed -n 's/^profile=//p' "$FILE")
-            FP=$(sed -n 's/^fingerprint=//p' "$FILE")
-            if [ "$FP" = "$FIRST_FP" ]; then RESULT="MATCH"; else RESULT="MISMATCH"; MATCH=false; fi
-            echo "| $PROFILE | $FP | $RESULT |" >> "$GITHUB_STEP_SUMMARY"
-          done
-          if [ "$MATCH" = true ]; then
-            echo "**MATCH:** run a separate cross-device cache restore/build test before sharing a Toolchain Job." >> "$GITHUB_STEP_SUMMARY"
-          else
-            FIRST_DIR=$(dirname "$FIRST")
-            SECOND_DIR=$(dirname "${FILES[1]}")
-            echo "**MISMATCH:** keep Toolchain caches isolated." >> "$GITHUB_STEP_SUMMARY"
-            {
-              echo ""
-              echo "### Toolchain input differences"
-              diff -u "$FIRST_DIR/toolchain-inputs.txt" "$SECOND_DIR/toolchain-inputs.txt" || true
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
   publish:
-    needs: [prepare, build]
+    name: Publish firmware release
+    needs: [prepare, toolchain, build]
     if: success()
     runs-on: ubuntu-22.04
     steps:
@@ -337,24 +348,31 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-assets
+          count=0
           for d in release/firmware-*; do
             [ -d "$d" ] || continue
-            p="${d#release/firmware-}"
-            mkdir -p "release-assets/$p"
-            cp -a "$d/." "release-assets/$p/"
-            (cd release-assets && zip -qr "$p.zip" "$p")
+            profile="${d#release/firmware-}"
+            mkdir -p "release-assets/$profile"
+            cp -a "$d/." "release-assets/$profile/"
+            (cd release-assets && zip -qr "$profile.zip" "$profile")
+            count=$((count + 1))
           done
+          [ "$count" -gt 0 ] || { echo "No firmware artifacts found; refusing to publish." >&2; exit 1; }
           (cd release-assets && sha256sum ./*.zip > sha256sums)
-          test -s release-assets/sha256sums
       - name: Prepare release notes
+        env:
+          SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
+          FINGERPRINT: ${{ needs.prepare.outputs.fingerprint }}
+          FEEDS_LOCK_SHA: ${{ needs.prepare.outputs.feeds_lock_sha }}
         run: |
           cat > "$RUNNER_TEMP/notes.md" <<EOF
           ## Build information
           - Repository: $GITHUB_REPOSITORY
-          - Source: $REPO_URL ($REPO_BRANCH)
+          - OpenWrt source: $REPO_URL ($REPO_BRANCH)
+          - OpenWrt commit: $SOURCE_COMMIT
           - Workflow repository commit: $GITHUB_SHA
-          - OpenWrt source commit: ${{ needs.prepare.outputs.source_commit }}
-          - Device selection: ${{ inputs.Device || 'all (repository_dispatch)' }}
+          - Feeds/custom package lock SHA256: $FEEDS_LOCK_SHA
+          - Shared toolchain fingerprint: $FINGERPRINT
 
           Each profile ZIP contains Recovery ITB, Sysupgrade ITB, config.buildinfo and per-device SHA256. Preloader and BL31/U-Boot FIP are intentionally excluded.
           EOF
@@ -363,6 +381,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
           TAG="$(TZ="$TZ" date +%Y-%m-%d-%H-%M-%S-%3N)"
           gh release create "$TAG" release-assets/*.zip release-assets/sha256sums --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --target "$GITHUB_SHA"
       - name: Remove old caches
@@ -374,38 +393,22 @@ jobs:
         run: |
           set -euo pipefail
           CACHES=$(gh cache list --limit 1000 --json id,key,createdAt)
-
-          printf '%s\n' "$CACHES" | jq -r '
-            [.[] | select(.key | startswith("openwrt-dl-"))]
-            | sort_by(.createdAt) | reverse | .[3:][].id
-          ' | while IFS= read -r ID; do
-            [ -n "$ID" ] && gh cache delete "$ID" || true
-          done
-
-          printf '%s\n' "$CACHES" | jq -r '
-            [.[] | select(.key | startswith("openwrt-toolchain-airoha-"))]
-            | group_by(.key | sub("-[0-9]+-[0-9]+$"; ""))
-            | .[] | sort_by(.createdAt) | reverse | .[3:][].id
-          ' | while IFS= read -r ID; do
-            [ -n "$ID" ] && gh cache delete "$ID" || true
-          done
-
-          printf '%s\n' "$CACHES" | jq -r '
-            [.[] | select(.key | startswith("openwrt-ccache-"))]
-            | group_by(.key | sub("-[0-9]+-[0-9]+$"; ""))
-            | .[] | sort_by(.createdAt) | reverse | .[2:][].id
-          ' | while IFS= read -r ID; do
-            [ -n "$ID" ] && gh cache delete "$ID" || true
-          done
+          printf '%s\n' "$CACHES" | jq -r '[.[] | select(.key | startswith("openwrt-dl-"))] | sort_by(.createdAt) | reverse | .[3:][].id' |
+            while IFS= read -r id; do [ -n "$id" ] && gh cache delete "$id" || true; done
+          printf '%s\n' "$CACHES" | jq -r '[.[] | select(.key | startswith("openwrt-toolchain-airoha-v3-"))] | sort_by(.createdAt) | reverse | .[3:][].id' |
+            while IFS= read -r id; do [ -n "$id" ] && gh cache delete "$id" || true; done
+          printf '%s\n' "$CACHES" | jq -r '[.[] | select(.key | startswith("openwrt-ccache-"))] | group_by(.key | sub("-[0-9]+-[0-9]+$"; "")) | .[] | sort_by(.createdAt) | reverse | .[2:][].id' |
+            while IFS= read -r id; do [ -n "$id" ] && gh cache delete "$id" || true; done
       - name: Keep latest 7 releases
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           gh release list --limit 200 --json tagName,isDraft,createdAt --jq '[.[] | select(.isDraft | not) | select(.tagName | test("^[0-9]{4}(-[0-9]{2}){5}-[0-9]{3}$"))] | sort_by(.createdAt) | reverse | .[7:] | .[].tagName' |
-          while read -r old; do gh release delete "$old" --yes --cleanup-tag; done
+            while read -r old; do gh release delete "$old" --yes --cleanup-tag; done
+
   cleanup:
-    needs: [prepare, build, publish]
+    needs: [prepare, toolchain, build, publish]
     if: always()
     runs-on: ubuntu-22.04
     steps:
@@ -414,5 +417,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh run list --workflow "${{ github.workflow }}" --status completed --limit 200 --json databaseId,createdAt --jq 'sort_by(.createdAt) | reverse | .[6:] | .[].databaseId' |
-          while read -r id; do gh run delete "$id" || true; done
+          gh run list --workflow "$GITHUB_WORKFLOW" --status completed --limit 200 --json databaseId,createdAt --jq 'sort_by(.createdAt) | reverse | .[7:] | .[].databaseId' |
+            while read -r id; do gh run delete "$id" || true; done

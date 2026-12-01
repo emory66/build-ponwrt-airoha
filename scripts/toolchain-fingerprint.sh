@@ -6,7 +6,7 @@ set -euo pipefail
 : "${BUILD_REPO_DIR:=build-repo}"
 : "${OPENWRT_DIR:=/workdir/openwrt}"
 cd "$OPENWRT_DIR"
-OUT="$RUNNER_TEMP/toolchain-manifest"
+OUT="${MANIFEST_DIR:-$RUNNER_TEMP/toolchain-manifest}"
 mkdir -p "$OUT"
 awk '
 /^(# )?CONFIG_/ {
@@ -49,6 +49,6 @@ FINGERPRINT=$(sha256sum "$OUT/toolchain-inputs.txt" | cut -d' ' -f1)
   echo "source_commit=$SOURCE_COMMIT"
   echo "fingerprint=$FINGERPRINT"
 } > "$OUT/manifest.txt"
-echo "fingerprint=$FINGERPRINT" >> "$GITHUB_OUTPUT"
+if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "fingerprint=$FINGERPRINT" >> "$GITHUB_OUTPUT"; fi
 echo "Toolchain fingerprint: $FINGERPRINT"
 echo "OpenWrt source commit: $SOURCE_COMMIT"
