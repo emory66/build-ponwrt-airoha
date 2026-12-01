@@ -16,7 +16,7 @@ awk '
     sub(/=.*/, "", key)
     sub(/ is not set$/, "", key)
     if (
-        key ~ /^CONFIG_(ARCH|TARGET_ARCH_PACKAGES|CPU_TYPE|TARGET_OPTIMIZATION|EXTRA_OPTIMIZATION|SOFT_FLOAT|GCC_|BINUTILS_|LIBC|MUSL($|_)|GLIBC($|_)|TOOLCHAIN|EXTERNAL_TOOLCHAIN|USE_LLVM_HOST|BPF_TOOLCHAIN_)/
+        key ~ /^CONFIG_(ARCH|TARGET_ARCH_PACKAGES|CPU_TYPE|TARGET_OPTIMIZATION|EXTRA_OPTIMIZATION|SOFT_FLOAT|GCC_|BINUTILS_|LIBC($|_)|MUSL($|_)|GLIBC($|_)|TOOLCHAIN|EXTERNAL_TOOLCHAIN|USE_LLVM_HOST|BPF_TOOLCHAIN_)/
         || key ~ /^CONFIG_USE_(MUSL|GLIBC|UCLIBC)$/
     ) print line
 }
@@ -25,8 +25,7 @@ git ls-tree -r HEAD -- tools toolchain include rules.mk target/linux/airoha > "$
 git diff --binary HEAD -- tools toolchain include rules.mk target/linux/airoha > "$OUT/toolchain-source-diff.patch"
 SOURCE_TREE_HASH=$(sha256sum "$OUT/toolchain-source-tree.txt" | cut -d' ' -f1)
 SOURCE_DIFF_HASH=$(sha256sum "$OUT/toolchain-source-diff.patch" | cut -d' ' -f1)
-PATCH_HASH=$(find "$GITHUB_WORKSPACE/$BUILD_REPO_DIR/patches" -type f -print0 2>/dev/null | sort -z | xargs -0 -r sha256sum | sha256sum | cut -d' ' -f1)
-DIY_HASH=$(sha256sum "$GITHUB_WORKSPACE/$BUILD_REPO_DIR/diy-part1.sh" "$GITHUB_WORKSPACE/$BUILD_REPO_DIR/diy-part2.sh" | sha256sum | cut -d' ' -f1)
+PATCH_HASH=$(find "$GITHUB_WORKSPACE/$BUILD_REPO_DIR/patches/openwrt" -type f -name '*.patch' -print0 2>/dev/null | sort -z | xargs -0 -r sha256sum | sha256sum | cut -d' ' -f1)
 {
   . /etc/os-release
   echo "HOST_OS=$ID:$VERSION_ID"
@@ -43,7 +42,6 @@ DIY_HASH=$(sha256sum "$GITHUB_WORKSPACE/$BUILD_REPO_DIR/diy-part1.sh" "$GITHUB_W
   echo "TOOLCHAIN_SOURCE_TREE_SHA256=$SOURCE_TREE_HASH"
   echo "TOOLCHAIN_SOURCE_DIFF_SHA256=$SOURCE_DIFF_HASH"
   echo "REPOSITORY_PATCHES_SHA256=$PATCH_HASH"
-  echo "DIY_SCRIPTS_SHA256=$DIY_HASH"
   cat "$OUT/toolchain-config.txt"
   cat "$OUT/host-environment.txt"
 } > "$OUT/toolchain-inputs.txt"
