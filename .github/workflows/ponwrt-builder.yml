@@ -186,7 +186,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh cache delete --key "${{ steps.cache-key.outputs.key }}" || true
+        run: gh cache delete "${{ steps.cache-key.outputs.key }}" || true
       - name: Restore shared toolchain cache
         id: toolchain-cache
         if: env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '只读缓存'
@@ -284,6 +284,10 @@ jobs:
           [ "${{ steps.shared-toolchain.outputs.cache-hit }}" = true ]
           [ -d /workdir/openwrt/staging_dir/host ]
           compgen -G '/workdir/openwrt/staging_dir/toolchain-*' >/dev/null
+      - name: Refresh restored toolchain timestamps
+        working-directory: /workdir/openwrt
+        run: |
+          find staging_dir/host staging_dir/toolchain-* build_dir/host build_dir/toolchain-* -exec touch -h -d "@$(date +%s)" {} + 2>/dev/null || true
       - name: Restore ccache
         if: env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '只读缓存'
         uses: actions/cache/restore@v4

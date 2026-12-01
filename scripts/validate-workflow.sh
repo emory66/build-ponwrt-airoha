@@ -8,7 +8,8 @@ while IFS= read -r -d '' file; do
   bash -n "$file"
   printf 'OK %s\n' "$file"
 done < <(find scripts -type f -name '*.sh' -print0)
-bash -n diy-part1.sh diy-part2.sh
+bash -n diy-part1.sh
+bash -n diy-part2.sh
 python3 -m json.tool config/devices.json >/dev/null
 
 echo "== Validate workflow YAML and embedded Bash =="
