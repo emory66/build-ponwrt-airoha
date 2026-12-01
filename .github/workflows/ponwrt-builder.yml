@@ -183,6 +183,16 @@ jobs:
           path: ${{ runner.temp }}/toolchain-manifest/
           if-no-files-found: error
           retention-days: 7
+      - name: Check Airoha toolchain cache versions
+        id: toolchain-cache-check
+        if: env.CACHE_MODE == '使用缓存'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          PREFIX="openwrt-toolchain-airoha-v2-${{ steps.toolchain.outputs.fingerprint }}-${{ matrix.profile }}-"
+          EXISTS=$(gh cache list --limit 1000 --json key | jq --arg prefix "$PREFIX" 'any(.[]; .key | startswith($prefix))')
+          echo "exists=$EXISTS" >> "$GITHUB_OUTPUT"
       - name: Restore Airoha toolchain
         id: toolchain-cache
         if: env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '只读缓存'
@@ -204,7 +214,7 @@ jobs:
           find staging_dir/host staging_dir/toolchain-* build_dir/host build_dir/toolchain-* -exec touch -h -d "@$(date +%s)" {} + 2>/dev/null || true
           make -j"$(nproc)" tools/install toolchain/install || make -j1 V=s tools/install toolchain/install
       - name: Save Airoha toolchain
-        if: steps.toolchain-build.outcome == 'success' && (env.CACHE_MODE == '重新编译' || (env.CACHE_MODE == '使用缓存' && steps.toolchain-cache.outputs.cache-hit != 'true'))
+        if: steps.toolchain-build.outcome == 'success' && (env.CACHE_MODE == '重新编译' || (env.CACHE_MODE == '使用缓存' && steps.toolchain-cache-check.outputs.exists != 'true'))
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
