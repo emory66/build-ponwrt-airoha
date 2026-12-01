@@ -165,10 +165,17 @@ jobs:
           set -euo pipefail
           case "$CACHE_MODE" in
             '使用缓存'|'只读缓存') KEY="openwrt-toolchain-airoha-v3-$FINGERPRINT" ;;
-            '重新编译'|'不使用缓存') KEY="openwrt-toolchain-airoha-v3-$FINGERPRINT-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ;;
+            '重新编译') KEY="openwrt-toolchain-airoha-v3-$FINGERPRINT" ;;
+            '不使用缓存') KEY="openwrt-toolchain-airoha-v3-$FINGERPRINT-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ;;
             *) echo "Unknown cache mode: $CACHE_MODE" >&2; exit 2 ;;
           esac
           echo "key=$KEY" >> "$GITHUB_OUTPUT"
+      - name: Replace existing shared cache for rebuild mode
+        if: env.CACHE_MODE == '重新编译'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh cache delete --key "${{ steps.cache-key.outputs.key }}" || true
       - name: Restore shared toolchain cache
         id: toolchain-cache
         if: env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '只读缓存'
