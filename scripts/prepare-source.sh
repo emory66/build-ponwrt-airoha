@@ -47,8 +47,9 @@ while IFS=$'\t' read -r rel sha; do
 done < "$LOCK_FILE"
 end_stage
 
-stage "apply feed patches"
+stage "apply feed and custom package patches"
 bash "$BUILD_REPO_DIR/scripts/apply-patches.sh" feeds "$OPENWRT_DIR/feeds"
+bash "$BUILD_REPO_DIR/scripts/apply-patches.sh" custom "$OPENWRT_DIR/package/custom"
 end_stage
 
 stage "install all feeds"

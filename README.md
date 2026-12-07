@@ -49,7 +49,7 @@
 - 上游 `/etc/config/daeuniverse` 默认 `enabled=0`，固件不会默认启动透明代理。
 - Honk 要求 Linux 6.12+；当前 Airoha 内核为 6.18。公共配置启用 cgroup v2/BPF、network namespace、BTF 和 Kprobes；目标配置已启用 `CONFIG_NET_XGRESS`，Honk 软件包依赖负责引入 TC、veth、NFQUEUE 和 Geo 数据相关组件。
 - PonWrt 已挂载 bpffs，但默认没有挂载 cgroup2。增加的本地兼容补丁只在 Honk 服务实际启用时挂载 cgroup2，不修改 PonWrt 上游源码。
-- CI 在 prepare 阶段按上游包 Makefile 声明的 Honk 源码版本预编译 AArch64 核心，并在各设备构建前校验版本一致，避免重复编译。
+- CI 在共享构建 Job 中，按本次 `source-lock.tsv` 锁定的 DAE Universe 提交预编译 AArch64 核心；各设备构建时同时校验上游提交和 Honk 源码版本，避免跨提交复用错误产物。
 - Honk 上游目前标记为 early alpha；首次启用会调整网络 hook、命名空间和 sysctl，请保留带外管理通道。
 
 ### 精简功能与依赖
@@ -67,7 +67,7 @@
 2. 在 **Actions → PonWrt Builder → Run workflow** 的「选择构建设备」中选择 `all`、`nokia_xg-040g-md-ubi` 或 `nokia_xg-040g-mf-ubi`。
 3. 成功后到 **Releases** 下载对应设备的固件 ZIP，包含 Recovery/Sysupgrade ITB、`config.buildinfo` 和 SHA256。
 
-[构建工作流](.github/workflows/ponwrt-builder.yml) 支持多设备构建。Releases 以北京时间命名。
+[构建工作流](.github/workflows/ponwrt-builder.yml) 支持多设备并行构建。失败时可在对应 Actions 运行的 Artifacts 中查看 `build-logs-<profile>`；Releases 以北京时间命名，并记录本次锁定的 feeds/custom 包提交。
 
 ## DHCP 租约主机名
 
@@ -79,7 +79,7 @@ DHCP 租约主机名功能由 [LuCI 补丁](patches/feeds/luci) 实现。已有�
 
 ## 补丁管理
 
-工作流使用统一的 [`scripts/apply-patches.sh`](scripts/apply-patches.sh)，在拉取主源码后、更新 feeds 前应用主源码补丁，并在更新 feeds 后、安装 feeds 前应用各 feed 补丁。
+工作流使用统一的 [`scripts/apply-patches.sh`](scripts/apply-patches.sh) 管理主源码、feeds 和 custom 包补丁。主源码补丁在克隆后、更新 feeds 前应用；feeds 与 custom 包先完成版本锁定，再应用对应补丁，避免补丁修改工作区后影响 Git checkout。
 
 本地构建时，在对应阶段运行以下命令：
 
@@ -87,8 +87,9 @@ DHCP 租约主机名功能由 [LuCI 补丁](patches/feeds/luci) 实现。已有�
 # 拉取 OpenWrt 源码后、更新 feeds 前
 ./scripts/apply-patches.sh source /path/to/openwrt
 
-# 更新 feeds 后、安装 feeds 前
+# 更新 feeds 并恢复 source-lock 后、安装 feeds 前
 ./scripts/apply-patches.sh feeds /path/to/openwrt/feeds
+./scripts/apply-patches.sh custom /path/to/openwrt/package/custom
 ```
 
-主源码补丁位于 `patches/openwrt/`，各 feed 的补丁位于 `patches/feeds/<feed>/`。仅处理 `.patch` 文件，禁用的补丁会跳过。每个源码或 feed 目录独立检查并应用整组补丁；已完整应用的补丁会跳过，冲突或部分应用时停止，不自动重置或丢弃已有修改。上游更新导致冲突时，需适配补丁后重试。
+主源码补丁位于 [`patches/openwrt/`](patches/openwrt/)，各 feed 的补丁位于 [`patches/feeds/<feed>/`](patches/feeds/)，custom 包补丁位于 [`patches/custom/<package>/`](patches/custom/)。仅处理 `.patch` 文件，禁用的补丁会跳过。每个源码、feed 或 custom 包目录独立检查并应用整组补丁；已完整应用的补丁会跳过，冲突或部分应用时停止，不自动重置或丢弃已有修改。上游更新导致冲突时，需适配补丁后重试。

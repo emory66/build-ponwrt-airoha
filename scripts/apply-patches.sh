@@ -6,7 +6,7 @@ die() {
 	exit 1
 }
 
-[ "$#" -eq 2 ] || die "usage: $0 {source|feeds} <directory>"
+[ "$#" -eq 2 ] || die "usage: $0 {source|feeds|custom} <directory>"
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 
 mode="$1"
@@ -56,6 +56,15 @@ case "$mode" in
 
 			feed_name=${patch_dir##*/}
 			apply_patches "$patch_dir" "$target_dir/$feed_name" "$feed_name"
+		done
+		;;
+
+	custom)
+		for patch_dir in "$repo_root"/patches/custom/*; do
+			[ -d "$patch_dir" ] || continue
+
+			package_name=${patch_dir##*/}
+			apply_patches "$patch_dir" "$target_dir/$package_name" "$package_name"
 		done
 		;;
 

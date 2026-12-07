@@ -8,6 +8,11 @@ set -euo pipefail
 cd "$OPENWRT_DIR"
 OUT="${MANIFEST_DIR:-$RUNNER_TEMP/toolchain-manifest}"
 mkdir -p "$OUT"
+# The cache contains host and cross-toolchain outputs. BTF selectors are included
+# because they can change the host-side pahole/tool dependencies in that cache;
+# unrelated target-kernel build settings are excluded.
+# Subtarget/profile selectors are excluded so compatible Airoha subtargets can
+# share the toolchain, while actual compiler and ABI settings remain fingerprinted.
 awk '
 /^(# )?CONFIG_/ {
     line = $0
@@ -15,7 +20,7 @@ awk '
     sub(/^# /, "", key)
     sub(/=.*/, "", key)
     sub(/ is not set$/, "", key)
-    if (key ~ /^CONFIG_(ARCH|TARGET_ARCH_PACKAGES|CPU_TYPE|TARGET_OPTIMIZATION|EXTRA_OPTIMIZATION|SOFT_FLOAT|GCC_|BINUTILS_|LIBC($|_)|MUSL($|_)|GLIBC($|_)|TOOLCHAIN|EXTERNAL_TOOLCHAIN|USE_LLVM_HOST|BPF_TOOLCHAIN_)/ || key ~ /^CONFIG_USE_(MUSL|GLIBC|UCLIBC)$/) print line
+    if (key ~ /^CONFIG_(ARCH|TARGET_BOARD|TARGET_ARCH($|_)|TARGET_ARCH_PACKAGES|TARGET_OPTIMIZATION|TARGET_CPU_TYPE|TARGET_CPU($|_)|TARGET_SUFFIX|TARGET_FLOAT|TARGET_FPU|TARGET_ABI|TARGET_ISA|TARGET_ENDIAN|KERNEL_DEBUG_INFO($|_)|CPU_TYPE|EXTRA_OPTIMIZATION|SOFT_FLOAT|GCC_|BINUTILS_|LIBC($|_)|MUSL($|_)|GLIBC($|_)|TOOLCHAIN|EXTERNAL_TOOLCHAIN|USE_LLVM_HOST|BPF_TOOLCHAIN_)/ || key ~ /^CONFIG_USE_(MUSL|GLIBC|UCLIBC)$/) print line
 }
 ' .config | LC_ALL=C sort -u > "$OUT/toolchain-config.txt"
 git ls-tree -r HEAD -- tools toolchain include rules.mk target/linux/airoha > "$OUT/toolchain-source-tree.txt"
@@ -37,8 +42,21 @@ PATCH_HASH=$(find "$BUILD_REPO_PATH/patches/openwrt" -type f -name '*.patch' -pr
   echo "HOST_BINUTILS=$(ld --version | head -n1)"
   echo "HOST_MAKE=$(make --version | head -n1)"
   echo "HOST_CMAKE=$(cmake --version | head -n1)"
+  echo "HOST_NINJA=$(ninja --version)"
+  echo "HOST_AUTOCONF=$(autoconf --version | head -n1)"
+  echo "HOST_AUTOMAKE=$(automake --version | head -n1)"
+  echo "HOST_AUTOPOINT=$(autopoint --version | head -n1)"
+  echo "HOST_BISON=$(bison --version | head -n1)"
+  echo "HOST_FLEX=$(flex --version | head -n1)"
+  echo "HOST_PATCH=$(patch --version | head -n1)"
+  echo "HOST_PKGCONF=$(pkgconf --version)"
   echo "HOST_PYTHON=$(python3 --version 2>&1)"
   echo "HOST_PERL=$(perl -e 'print $^V')"
+  if command -v pahole >/dev/null 2>&1; then
+    echo "HOST_PAHOLE=$(pahole --version | head -n1)"
+  else
+    echo "HOST_PAHOLE=not-installed"
+  fi
 } > "$OUT/host-environment.txt"
 {
   echo "TOOLCHAIN_SOURCE_TREE_SHA256=$SOURCE_TREE_HASH"

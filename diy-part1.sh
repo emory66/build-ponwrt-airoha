@@ -21,11 +21,6 @@
 mkdir -p package/custom
 DAEU_DIR="package/custom/luci-app-daeuniverse"
 git clone --depth 1 -b master https://github.com/QiuSimons/luci-app-daeuniverse.git "$DAEU_DIR" || exit 1
-DAEU_PATCH="${BUILD_REPO_DIR:-$GITHUB_WORKSPACE/build-repo}/patches/custom/luci-app-daeuniverse/100-mount-cgroup2.patch"
-test -f "$DAEU_PATCH" || { echo "Missing DAE Universe compatibility patch: $DAEU_PATCH" >&2; exit 1; }
-git -C "$DAEU_DIR" apply --check "$DAEU_PATCH" || exit 1
-git -C "$DAEU_DIR" apply "$DAEU_PATCH" || exit 1
-
 
 git clone --depth 1 -b master https://github.com/eamonxg/luci-theme-aurora.git package/custom/luci-theme-aurora || exit 1
 git clone --depth 1 -b master https://github.com/eamonxg/luci-app-aurora-config.git package/custom/luci-app-aurora-config || exit 1

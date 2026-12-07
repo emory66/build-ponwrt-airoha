@@ -18,10 +18,20 @@ ruby -ryaml -rtempfile -e '
 path = ARGV.fetch(0)
 doc = YAML.load_file(path)
 jobs = doc.fetch("jobs")
-%w[validate prepare toolchain build publish cleanup].each do |name|
+%w[prepare toolchain build publish cleanup].each do |name|
   abort "Missing workflow job: #{name}" unless jobs.key?(name)
 end
-abort "Build job must depend on toolchain" unless jobs.fetch("build").fetch("needs").include?("toolchain")
+abort "Validation must run inside prepare, not as a separate job" if jobs.key?("validate")
+prepare_steps = Array(jobs.fetch("prepare")["steps"])
+abort "Prepare job is missing its validation step" unless prepare_steps.any? { |step| step["name"] == "Validate workflow and scripts" }
+build_needs = Array(jobs.fetch("build").fetch("needs"))
+%w[prepare toolchain].each do |dependency|
+  abort "Build job must depend on #{dependency}" unless build_needs.include?(dependency)
+end
+toolchain_steps = Array(jobs.fetch("toolchain")["steps"])
+abort "Shared build job is missing the Honk core build" unless toolchain_steps.any? { |step| step["name"] == "Prebuild Honk core for Airoha" }
+abort "Publish job must depend on build" unless Array(jobs.fetch("publish").fetch("needs")).include?("build")
+abort "Cleanup job must wait for publish" unless Array(jobs.fetch("cleanup").fetch("needs")).include?("publish")
 jobs.each do |job_name, job|
   Array(job["steps"]).each_with_index do |step, index|
     next unless step["run"]

@@ -33,18 +33,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  validate:
-    name: Validate workflow and scripts
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: build-repo
-      - name: Check YAML, shell syntax and device metadata
-        run: bash build-repo/scripts/validate-workflow.sh
-
   prepare:
-    needs: validate
     name: Prepare pinned source and device configs
     runs-on: ubuntu-22.04
     outputs:
@@ -54,11 +43,14 @@ jobs:
       source_commit: ${{ steps.source.outputs.commit }}
       fingerprint: ${{ steps.configs.outputs.fingerprint }}
       dl_key: ${{ steps.configs.outputs.dl_key }}
+      dl_transfer_artifact: ${{ steps.dl-transfer.outputs.use_artifact }}
       feeds_lock_sha: ${{ steps.configs.outputs.feeds_lock_sha }}
     steps:
       - uses: actions/checkout@v4
         with:
           path: build-repo
+      - name: Validate workflow and scripts
+        run: bash build-repo/scripts/validate-workflow.sh
       - name: Resolve OpenWrt source commit
         id: source
         working-directory: build-repo
@@ -100,6 +92,14 @@ jobs:
           OPENWRT_DIR: /workdir/openwrt
           SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
         run: bash build-repo/scripts/prepare-source.sh capture "$SOURCE_COMMIT" "$RUNNER_TEMP/source-lock.tsv"
+      - name: Restore download cache
+        id: dl-cache
+        if: env.CACHE_MODE != '不使用缓存'
+        uses: actions/cache/restore@v4
+        with:
+          path: /workdir/openwrt/dl
+          key: openwrt-dl-v3-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: openwrt-dl-v3-
       - name: Generate final configs, fingerprints and download cache
         id: configs
         env:
@@ -108,46 +108,42 @@ jobs:
           DEVICE_PROFILES: ${{ steps.devices.outputs.profiles }}
           SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
         run: bash build-repo/scripts/prepare-device-configs.sh
-      - name: Resolve Honk toolchain pins
-        id: honk-toolchain
-        run: |
-          set -euo pipefail
-          HONK_DIR=/workdir/openwrt/package/custom/luci-app-daeuniverse/honk
-          bash "$HONK_DIR/honk_toolchain.sh" | tee "$RUNNER_TEMP/honk-toolchain.env"
-          . "$RUNNER_TEMP/honk-toolchain.env"
-          echo "zig_version=$ZIG_VERSION" >> "$GITHUB_OUTPUT"
-          echo "source_version=$HONK_SRC_VERSION" >> "$GITHUB_OUTPUT"
-      - name: Install Honk host build tools
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang llvm libbpf-dev cmake libclang-dev zstd file
-          . "$RUNNER_TEMP/honk-toolchain.env"
-          ARCHIVE="$RUNNER_TEMP/bpf-linker.tar.zst"
-          URL="https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
-          curl -fsSL --retry 3 -o "$ARCHIVE" "$URL"
-          printf '%s  %s\n' "$BPF_LINKER_SHA256" "$ARCHIVE" | sha256sum -c -
-          sudo tar --zstd -xf "$ARCHIVE" -C /usr/local/bin
-          bpf-linker --version
-      - name: Setup Zig for Honk
-        uses: mlugg/setup-zig@v2
-        with:
-          version: ${{ steps.honk-toolchain.outputs.zig_version }}
-      - name: Prebuild Honk core for Airoha
-        run: |
-          set -euo pipefail
-          HONK_DIR=/workdir/openwrt/package/custom/luci-app-daeuniverse/honk
-          OUT_DIR="$RUNNER_TEMP/prepared/honk-core"
-          mkdir -p "$OUT_DIR"
-          bash "$HONK_DIR/build_honk_core.sh" aarch64_generic "$OUT_DIR/honk-core.bin"
-          printf '%s\n' "${{ steps.honk-toolchain.outputs.source_version }}" > "$OUT_DIR/honk-core.source"
       - name: Save merged download cache
-        if: env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '重新编译'
+        id: save-dl-cache
+        if: (env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '重新编译') && steps.dl-cache.outputs.cache-matched-key != steps.configs.outputs.dl_key
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: /workdir/openwrt/dl
           key: ${{ steps.configs.outputs.dl_key }}
+      - name: Select package download transport
+        id: dl-transfer
+        env:
+          DL_KEY: ${{ steps.configs.outputs.dl_key }}
+          DL_CACHE_MATCHED_KEY: ${{ steps.dl-cache.outputs.cache-matched-key }}
+          DL_SAVE_OUTCOME: ${{ steps.save-dl-cache.outcome }}
+        run: |
+          set -euo pipefail
+          USE_ARTIFACT=false
+          if [ "$CACHE_MODE" = '不使用缓存' ]; then
+            USE_ARTIFACT=true
+          elif [ "$CACHE_MODE" = '只读缓存' ] && [ "$DL_CACHE_MATCHED_KEY" != "$DL_KEY" ]; then
+            USE_ARTIFACT=true
+          elif { [ "$CACHE_MODE" = '使用缓存' ] || [ "$CACHE_MODE" = '重新编译' ]; } && [ "$DL_CACHE_MATCHED_KEY" != "$DL_KEY" ] && [ "$DL_SAVE_OUTCOME" != 'success' ]; then
+            USE_ARTIFACT=true
+          fi
+          echo "use_artifact=$USE_ARTIFACT" >> "$GITHUB_OUTPUT"
+      - name: Package same-run downloads
+        if: steps.dl-transfer.outputs.use_artifact == 'true'
+        run: tar -czf "$RUNNER_TEMP/prepared-downloads.tar.gz" -C /workdir/openwrt dl
+      - name: Upload same-run downloads
+        if: steps.dl-transfer.outputs.use_artifact == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: prepared-downloads-${{ github.run_id }}
+          path: ${{ runner.temp }}/prepared-downloads.tar.gz
+          if-no-files-found: error
+          retention-days: 2
       - name: Upload prepared inputs
         uses: actions/upload-artifact@v4
         with:
@@ -157,11 +153,13 @@ jobs:
           retention-days: 2
 
   toolchain:
-    name: Build shared Airoha toolchain
+    name: Build shared Airoha toolchain and Honk core
     needs: prepare
     runs-on: ubuntu-22.04
+    timeout-minutes: 360
     outputs:
       cache_key: ${{ steps.cache-key.outputs.key }}
+      transfer_artifact: ${{ steps.transfer.outputs.use_artifact }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -203,12 +201,6 @@ jobs:
           bash build-repo/scripts/toolchain-fingerprint.sh
           ACTUAL=$(sed -n 's/^fingerprint=//p' "$MANIFEST_DIR/manifest.txt")
           [ "$ACTUAL" = "$EXPECTED_FINGERPRINT" ] || { echo "Toolchain fingerprint changed between jobs: expected $EXPECTED_FINGERPRINT, got $ACTUAL" >&2; exit 1; }
-      - name: Restore download cache
-        if: env.CACHE_MODE != '不使用缓存'
-        uses: actions/cache/restore@v4
-        with:
-          path: /workdir/openwrt/dl
-          key: ${{ needs.prepare.outputs.dl_key }}
       - name: Setup SSH
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.SSH == '是' }}
         uses: owenthereal/action-upterm@v2
@@ -221,19 +213,8 @@ jobs:
           FINGERPRINT: ${{ needs.prepare.outputs.fingerprint }}
         run: |
           set -euo pipefail
-          case "$CACHE_MODE" in
-            '使用缓存'|'只读缓存') KEY="openwrt-toolchain-airoha-v3-$FINGERPRINT" ;;
-            '重新编译') KEY="openwrt-toolchain-airoha-v3-$FINGERPRINT" ;;
-            '不使用缓存') KEY="openwrt-toolchain-airoha-v3-$FINGERPRINT-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ;;
-            *) echo "Unknown cache mode: $CACHE_MODE" >&2; exit 2 ;;
-          esac
+          KEY="openwrt-toolchain-airoha-v5-$FINGERPRINT"
           echo "key=$KEY" >> "$GITHUB_OUTPUT"
-      - name: Replace existing shared cache for rebuild mode
-        if: env.CACHE_MODE == '重新编译'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: gh cache delete "${{ steps.cache-key.outputs.key }}" || true
       - name: Restore shared toolchain cache
         id: toolchain-cache
         if: env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '只读缓存'
@@ -245,11 +226,6 @@ jobs:
             /workdir/openwrt/build_dir/host
             /workdir/openwrt/build_dir/toolchain-*
           key: ${{ steps.cache-key.outputs.key }}
-      - name: Require cache in read-only mode
-        if: env.CACHE_MODE == '只读缓存' && steps.toolchain-cache.outputs.cache-hit != 'true'
-        run: |
-          echo "Read-only cache mode requested, but no exact shared toolchain cache exists." >&2
-          exit 1
       - name: Compile shared tools and toolchain
         id: toolchain-build
         if: env.CACHE_MODE == '重新编译' || env.CACHE_MODE == '不使用缓存' || steps.toolchain-cache.outputs.cache-hit != 'true'
@@ -257,8 +233,22 @@ jobs:
         run: |
           set -euo pipefail
           make -j"$(nproc)" tools/install toolchain/install || make -j1 V=s tools/install toolchain/install
+      - name: Remove previous shared cache after successful rebuild
+        if: steps.toolchain-build.outcome == 'success' && env.CACHE_MODE == '重新编译'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CACHE_KEY: ${{ steps.cache-key.outputs.key }}
+        run: |
+          set -euo pipefail
+          IDS=$(gh cache list --key "$CACHE_KEY" --json id,key | jq -r --arg key "$CACHE_KEY" '.[] | select(.key == $key) | .id')
+          if [ -n "$IDS" ]; then
+            while IFS= read -r id; do
+              [ -n "$id" ] && gh cache delete "$id"
+            done <<< "$IDS"
+          fi
       - name: Save shared toolchain cache
-        if: steps.toolchain-build.outcome == 'success' && env.CACHE_MODE != '只读缓存'
+        if: steps.toolchain-build.outcome == 'success' && (env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '重新编译')
         uses: actions/cache/save@v4
         with:
           path: |
@@ -267,11 +257,91 @@ jobs:
             /workdir/openwrt/build_dir/host
             /workdir/openwrt/build_dir/toolchain-*
           key: ${{ steps.cache-key.outputs.key }}
+      - name: Select shared toolchain transport
+        id: transfer
+        env:
+          TOOLCHAIN_CACHE_HIT: ${{ steps.toolchain-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          USE_ARTIFACT=false
+          if [ "$CACHE_MODE" = '不使用缓存' ] || { [ "$CACHE_MODE" = '只读缓存' ] && [ "$TOOLCHAIN_CACHE_HIT" != 'true' ]; }; then
+            USE_ARTIFACT=true
+          fi
+          echo "use_artifact=$USE_ARTIFACT" >> "$GITHUB_OUTPUT"
+      - name: Package same-run shared toolchain
+        if: steps.transfer.outputs.use_artifact == 'true'
+        run: |
+          set -euo pipefail
+          cd /workdir/openwrt
+          shopt -s nullglob
+          paths=()
+          for path in staging_dir/host staging_dir/toolchain-* build_dir/host build_dir/toolchain-*; do
+            [ -e "$path" ] && paths+=("$path")
+          done
+          [ "${#paths[@]}" -gt 0 ] || { echo "No shared toolchain outputs found" >&2; exit 1; }
+          tar -czf "$RUNNER_TEMP/shared-toolchain.tar.gz" "${paths[@]}"
+      - name: Upload same-run shared toolchain
+        if: steps.transfer.outputs.use_artifact == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: shared-toolchain-${{ github.run_id }}
+          path: ${{ runner.temp }}/shared-toolchain.tar.gz
+          if-no-files-found: error
+          retention-days: 2
+      - name: Resolve Honk toolchain pins
+        id: honk-toolchain
+        run: |
+          set -euo pipefail
+          HONK_DIR=/workdir/openwrt/package/custom/luci-app-daeuniverse/honk
+          bash "$HONK_DIR/honk_toolchain.sh" | tee "$RUNNER_TEMP/honk-toolchain.env"
+          . "$RUNNER_TEMP/honk-toolchain.env"
+          echo "zig_version=$ZIG_VERSION" >> "$GITHUB_OUTPUT"
+          echo "source_version=$HONK_SRC_VERSION" >> "$GITHUB_OUTPUT"
+      - name: Install Honk host build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm libbpf-dev cmake libclang-dev zstd file
+          . "$RUNNER_TEMP/honk-toolchain.env"
+          ARCHIVE="$RUNNER_TEMP/bpf-linker.tar.zst"
+          URL="https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
+          curl -fsSL --retry 3 -o "$ARCHIVE" "$URL"
+          printf '%s  %s\n' "$BPF_LINKER_SHA256" "$ARCHIVE" | sha256sum -c -
+          sudo tar --zstd -xf "$ARCHIVE" -C /usr/local/bin
+          bpf-linker --version
+      - name: Setup Zig for Honk
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ steps.honk-toolchain.outputs.zig_version }}
+      - name: Prebuild Honk core for Airoha
+        env:
+          HONK_SOURCE_VERSION: ${{ steps.honk-toolchain.outputs.source_version }}
+        run: |
+          set -euo pipefail
+          HONK_DIR=/workdir/openwrt/package/custom/luci-app-daeuniverse
+          EXPECTED_COMMIT=$(awk -F '\t' '$1 == "package/custom/luci-app-daeuniverse" { print $2 }' "$GITHUB_WORKSPACE/prepared/source-lock.tsv")
+          ACTUAL_COMMIT=$(git -C "$HONK_DIR" rev-parse HEAD)
+          [ -n "$EXPECTED_COMMIT" ] && [ "$EXPECTED_COMMIT" = "$ACTUAL_COMMIT" ] || {
+            echo "::error::DAE Universe package commit mismatch: expected=$EXPECTED_COMMIT actual=$ACTUAL_COMMIT"
+            exit 1
+          }
+          OUT_DIR="$RUNNER_TEMP/honk-core"
+          mkdir -p "$OUT_DIR"
+          bash "$HONK_DIR/honk/build_honk_core.sh" aarch64_generic "$OUT_DIR/honk-core.bin"
+          printf '%s\n' "$HONK_SOURCE_VERSION" > "$OUT_DIR/honk-core.source"
+          printf '%s\n' "$ACTUAL_COMMIT" > "$OUT_DIR/honk-core.commit"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: honk-core-${{ github.run_id }}
+          path: ${{ runner.temp }}/honk-core/
+          if-no-files-found: error
+          retention-days: 2
 
   build:
     name: Build ${{ matrix.name }}
     needs: [prepare, toolchain]
     runs-on: ubuntu-22.04
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       max-parallel: ${{ fromJSON(needs.prepare.outputs.max_parallel) }}
@@ -282,6 +352,8 @@ jobs:
       SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
       EXPECTED_FINGERPRINT: ${{ needs.prepare.outputs.fingerprint }}
     steps:
+      - name: Record build job start time
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           path: build-repo
@@ -289,6 +361,10 @@ jobs:
         with:
           name: prepared-inputs-${{ github.run_id }}
           path: prepared
+      - uses: actions/download-artifact@v4
+        with:
+          name: honk-core-${{ github.run_id }}
+          path: prepared/honk-core
       - name: Install build dependencies
         run: bash build-repo/scripts/install-build-deps.sh
       - name: Recreate pinned OpenWrt source and feeds
@@ -309,10 +385,16 @@ jobs:
         run: |
           set -euo pipefail
           HONK_DIR=/workdir/openwrt/package/custom/luci-app-daeuniverse/honk
+          EXPECTED_COMMIT=$(awk -F '\t' '$1 == "package/custom/luci-app-daeuniverse" { print $2 }' prepared/source-lock.tsv)
+          ACTUAL_COMMIT=$(cat prepared/honk-core/honk-core.commit)
+          [ -n "$EXPECTED_COMMIT" ] && [ "$EXPECTED_COMMIT" = "$ACTUAL_COMMIT" ] || {
+            echo "::error::Honk package commit mismatch: expected=$EXPECTED_COMMIT built=$ACTUAL_COMMIT"
+            exit 1
+          }
           EXPECTED=$(sed -n 's/^HONK_SRC_VERSION:=//p' "$HONK_DIR/Makefile" | head -n 1)
           ACTUAL=$(cat prepared/honk-core/honk-core.source)
           [ "$EXPECTED" = "$ACTUAL" ] || {
-            echo "::error::Honk source changed between prepare and build: prepared=$ACTUAL package=$EXPECTED"
+            echo "::error::Honk source version mismatch: prepared=$ACTUAL package=$EXPECTED"
             exit 1
           }
           install -D -m 0755 prepared/honk-core/honk-core.bin "$HONK_DIR/files/honk-core.bin"
@@ -328,14 +410,29 @@ jobs:
           bash build-repo/scripts/toolchain-fingerprint.sh
           ACTUAL=$(sed -n 's/^fingerprint=//p' "$MANIFEST_DIR/manifest.txt")
           [ "$ACTUAL" = "$EXPECTED_FINGERPRINT" ] || { echo "Build fingerprint mismatch: expected $EXPECTED_FINGERPRINT, got $ACTUAL" >&2; exit 1; }
+      - name: Download same-run package downloads
+        if: needs.prepare.outputs.dl_transfer_artifact == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: prepared-downloads-${{ github.run_id }}
+          path: prepared-downloads
       - name: Restore merged download cache
-        if: env.CACHE_MODE != '不使用缓存'
+        if: needs.prepare.outputs.dl_transfer_artifact != 'true' && env.CACHE_MODE != '不使用缓存'
         uses: actions/cache/restore@v4
         with:
           path: /workdir/openwrt/dl
           key: ${{ needs.prepare.outputs.dl_key }}
+      - name: Extract same-run package downloads
+        if: needs.prepare.outputs.dl_transfer_artifact == 'true'
+        run: tar -xzf prepared-downloads/prepared-downloads.tar.gz -C /workdir/openwrt
+      - name: Download same-run shared toolchain
+        if: needs.toolchain.outputs.transfer_artifact == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: shared-toolchain-${{ github.run_id }}
+          path: shared-toolchain
       - name: Restore shared toolchain cache
-        id: shared-toolchain
+        if: needs.toolchain.outputs.transfer_artifact != 'true'
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -344,10 +441,12 @@ jobs:
             /workdir/openwrt/build_dir/host
             /workdir/openwrt/build_dir/toolchain-*
           key: ${{ needs.toolchain.outputs.cache_key }}
-      - name: Verify shared toolchain cache restored
+      - name: Extract same-run shared toolchain
+        if: needs.toolchain.outputs.transfer_artifact == 'true'
+        run: tar -xzf shared-toolchain/shared-toolchain.tar.gz -C /workdir/openwrt
+      - name: Verify shared toolchain restored
         run: |
           set -euo pipefail
-          [ "${{ steps.shared-toolchain.outputs.cache-hit }}" = true ]
           [ -d /workdir/openwrt/staging_dir/host ]
           compgen -G '/workdir/openwrt/staging_dir/toolchain-*' >/dev/null
       - name: Refresh restored toolchain timestamps
@@ -372,7 +471,6 @@ jobs:
         run: |
           set -euo pipefail
           cd /workdir/openwrt
-          JOB_START=$(date +%s)
           DEADLINE=$((JOB_START + 6 * 3600 - 20 * 60))
           run_make() {
             local left
@@ -385,6 +483,14 @@ jobs:
             [ "$rc" -ne 124 ] || exit 1
             run_make -j1 V=s
           }
+      - name: Upload build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-${{ matrix.profile }}
+          path: /workdir/openwrt/logs
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Collect firmware
         if: success() && steps.compile.outcome == 'success'
         run: |
@@ -428,11 +534,14 @@ jobs:
 
   publish:
     name: Publish firmware release
-    needs: [prepare, toolchain, build]
+    needs: [prepare, build]
     if: success()
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: prepared-inputs-${{ github.run_id }}
+          path: prepared
       - uses: actions/download-artifact@v4
         with:
           pattern: firmware-*
@@ -472,6 +581,14 @@ jobs:
 
           Each profile ZIP contains Recovery ITB, Sysupgrade ITB, config.buildinfo and per-device SHA256. Preloader and BL31/U-Boot FIP are intentionally excluded.
           EOF
+          {
+            echo
+            echo "## Locked feeds and custom packages"
+            while IFS="$(printf '\t')" read -r path sha; do
+              [ -n "$path" ] || continue
+              printf -- '- `%s`: `%s`\n' "$path" "$sha"
+            done < prepared/source-lock.tsv
+          } >> "$RUNNER_TEMP/notes.md"
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -480,21 +597,6 @@ jobs:
           set -euo pipefail
           TAG="$(TZ="$TZ" date +%Y-%m-%d-%H-%M-%S-%3N)"
           gh release create "$TAG" release-assets/*.zip release-assets/sha256sums --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --target "$GITHUB_SHA"
-      - name: Remove old caches
-        if: env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '重新编译'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          CACHES=$(gh cache list --limit 1000 --json id,key,createdAt)
-          printf '%s\n' "$CACHES" | jq -r '[.[] | select(.key | startswith("openwrt-dl-"))] | sort_by(.createdAt) | reverse | .[3:][].id' |
-            while IFS= read -r id; do [ -n "$id" ] && gh cache delete "$id" || true; done
-          printf '%s\n' "$CACHES" | jq -r '[.[] | select(.key | startswith("openwrt-toolchain-airoha-v3-"))] | sort_by(.createdAt) | reverse | .[3:][].id' |
-            while IFS= read -r id; do [ -n "$id" ] && gh cache delete "$id" || true; done
-          printf '%s\n' "$CACHES" | jq -r '[.[] | select(.key | startswith("openwrt-ccache-"))] | group_by(.key | sub("-[0-9]+-[0-9]+$"; "")) | .[] | sort_by(.createdAt) | reverse | .[2:][].id' |
-            while IFS= read -r id; do [ -n "$id" ] && gh cache delete "$id" || true; done
       - name: Keep latest 7 releases
         env:
           GH_TOKEN: ${{ github.token }}
@@ -508,6 +610,21 @@ jobs:
     if: always()
     runs-on: ubuntu-22.04
     steps:
+      - name: Remove old caches
+        if: always() && (env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '重新编译')
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          CACHES=$(gh cache list --limit 1000 --json id,key,createdAt)
+          printf '%s\n' "$CACHES" | jq -r '[.[] | select(.key | startswith("openwrt-dl-"))] | sort_by(.createdAt) | reverse | .[3:][].id' |
+            while IFS= read -r id; do [ -n "$id" ] && gh cache delete "$id" || true; done
+          printf '%s\n' "$CACHES" | jq -r '[.[] | select(.key | startswith("openwrt-toolchain-airoha-"))] | sort_by(.createdAt) | reverse | .[3:][].id' |
+            while IFS= read -r id; do [ -n "$id" ] && gh cache delete "$id" || true; done
+          printf '%s\n' "$CACHES" | jq -r '[.[] | select(.key | startswith("openwrt-ccache-"))] | group_by(.key | sub("-[0-9]+-[0-9]+$"; "")) | .[] | sort_by(.createdAt) | reverse | .[2:][].id' |
+            while IFS= read -r id; do [ -n "$id" ] && gh cache delete "$id" || true; done
       - name: Keep latest 7 workflow runs
         env:
           GH_TOKEN: ${{ github.token }}
