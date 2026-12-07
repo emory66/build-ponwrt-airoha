@@ -20,11 +20,11 @@
 | 镜像 | Initramfs 使用 ZSTD 压缩，保留 SquashFS 根文件系统 |
 | 设备功能 | 保留 PON 管理，精简无线功能 |
 | USB 与存储 | 显式启用 USB 3.0、USB Storage、UAS、block-mount、automount 自动挂载，以及 EXT4、exFAT、FAT32 和相关字符编码模块 |
-| 网络扩展 | 集成 Nikki、OpenClash、ZeroTier、UPnP、ARP 绑定及网络唤醒 |
+| 网络扩展 | 集成 DAE Universe（Honk）、Nikki、OpenClash、ZeroTier、UPnP、ARP 绑定及网络唤醒 |
 | DNS/DHCP | 使用 dnsmasq-full，保留 DHCP、DHCPv6、nftset；关闭 DNSSEC、权威 DNS、conntrack 和 TFTP 扩展 |
 | 加密与 TLS | 启用 OpenSSL 速度及汇编优化、ChaCha20-Poly1305 优先策略，保留旧版 API 兼容；精简错误信息、ENGINE 及部分旧算法 |
 | SSH | 使用 Dropbear SSH 服务，精简 SSH 客户端及部分转发功能 |
-| 内核与工具 | 精简 Swap、namespace 和部分 cgroup；关闭 `procd-ujail`，保留 `procd-seccomp`；集成 htop、coremark 和 wakeonlan |
+| 内核与工具 | 保留 Honk 所需的 cgroup v2/BPF、network namespace、BTF 与 Kprobes；继续精简非必要 namespace、Swap 和 `procd-ujail`，保留 `procd-seccomp`；集成 htop、coremark 和 wakeonlan |
 | LuCI | 集成 Bootstrap、Aurora、Carbon 主题及 Aurora 配置插件，移除「插件」「诊断」菜单 |
 | 状态信息 | 显示 CPU/PON 温度、总 CPU 与每核使用率、PPE 流表已绑定/统计条目数；架构信息仅显示 CPU 架构和核心数 |
 | 默认设置 | 集成 default-settings、default-settings-chn，初始化 LuCI 自动语言、中国时区及 NTP；默认 APK 镜像为 `https://mirror.nju.edu.cn/immortalwrt`（已有镜像配置时优先保留） |
@@ -36,12 +36,21 @@
 | --- | --- |
 | 光猫与硬件加速 | `luci-app-pon`、`luci-app-airoha-npu` |
 | 流量统计 | `luci-app-bandix` |
-| 网络代理与组网 | `luci-app-nikki`、`luci-app-openclash`、`luci-app-zerotier` |
+| 网络代理与组网 | `luci-app-daeuniverse`（仅 Honk）、`luci-app-nikki`、`luci-app-openclash`、`luci-app-zerotier` |
 | 网络工具 | `luci-app-arpbind`、`luci-app-upnp`、`luci-app-wol` |
 | 文件与存储 | `luci-app-filemanager`、`luci-app-ksmbd`（NAS 菜单） |
 | 系统工具 | `luci-app-store`、`luci-app-ramfree`、`luci-app-ttyd` |
 
 当前未启用 QuickStart，nas 和 nas_luci feeds 已注释。
+
+### DAE Universe（Honk）
+
+- 通过 `diy-part1.sh` 浅克隆 [QiuSimons/luci-app-daeuniverse](https://github.com/QiuSimons/luci-app-daeuniverse) 的上游 `master`，随上游更新；保留 LuCI 管理界面和 Doona 面板，仅启用 Honk，不构建 DAE/kdae。
+- 上游 `/etc/config/daeuniverse` 默认 `enabled=0`，固件不会默认启动透明代理。
+- Honk 要求 Linux 6.12+；当前 Airoha 内核为 6.18。公共配置启用 cgroup v2/BPF、network namespace、BTF 和 Kprobes；目标配置已启用 `CONFIG_NET_XGRESS`，Honk 软件包依赖负责引入 TC、veth、NFQUEUE 和 Geo 数据相关组件。
+- PonWrt 已挂载 bpffs，但默认没有挂载 cgroup2。增加的本地兼容补丁只在 Honk 服务实际启用时挂载 cgroup2，不修改 PonWrt 上游源码。
+- CI 在 prepare 阶段按上游包 Makefile 声明的 Honk 源码版本预编译 AArch64 核心，并在各设备构建前校验版本一致，避免重复编译。
+- Honk 上游目前标记为 early alpha；首次启用会调整网络 hook、命名空间和 sysctl，请保留带外管理通道。
 
 ### 精简功能与依赖
 

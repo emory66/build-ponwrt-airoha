@@ -108,6 +108,39 @@ jobs:
           DEVICE_PROFILES: ${{ steps.devices.outputs.profiles }}
           SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
         run: bash build-repo/scripts/prepare-device-configs.sh
+      - name: Resolve Honk toolchain pins
+        id: honk-toolchain
+        run: |
+          set -euo pipefail
+          HONK_DIR=/workdir/openwrt/package/custom/luci-app-daeuniverse/honk
+          bash "$HONK_DIR/honk_toolchain.sh" | tee "$RUNNER_TEMP/honk-toolchain.env"
+          . "$RUNNER_TEMP/honk-toolchain.env"
+          echo "zig_version=$ZIG_VERSION" >> "$GITHUB_OUTPUT"
+          echo "source_version=$HONK_SRC_VERSION" >> "$GITHUB_OUTPUT"
+      - name: Install Honk host build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm libbpf-dev cmake libclang-dev zstd file
+          . "$RUNNER_TEMP/honk-toolchain.env"
+          ARCHIVE="$RUNNER_TEMP/bpf-linker.tar.zst"
+          URL="https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
+          curl -fsSL --retry 3 -o "$ARCHIVE" "$URL"
+          printf '%s  %s\n' "$BPF_LINKER_SHA256" "$ARCHIVE" | sha256sum -c -
+          sudo tar --zstd -xf "$ARCHIVE" -C /usr/local/bin
+          bpf-linker --version
+      - name: Setup Zig for Honk
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ steps.honk-toolchain.outputs.zig_version }}
+      - name: Prebuild Honk core for Airoha
+        run: |
+          set -euo pipefail
+          HONK_DIR=/workdir/openwrt/package/custom/luci-app-daeuniverse/honk
+          OUT_DIR="$RUNNER_TEMP/prepared/honk-core"
+          mkdir -p "$OUT_DIR"
+          bash "$HONK_DIR/build_honk_core.sh" aarch64_generic "$OUT_DIR/honk-core.bin"
+          printf '%s\n' "${{ steps.honk-toolchain.outputs.source_version }}" > "$OUT_DIR/honk-core.source"
       - name: Save merged download cache
         if: env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '重新编译'
         continue-on-error: true
@@ -272,6 +305,17 @@ jobs:
             exit 1
           }
           bash build-repo/scripts/prepare-source.sh apply "$SOURCE_COMMIT" "$LOCK_FILE"
+      - name: Restore prebuilt Honk core
+        run: |
+          set -euo pipefail
+          HONK_DIR=/workdir/openwrt/package/custom/luci-app-daeuniverse/honk
+          EXPECTED=$(sed -n 's/^HONK_SRC_VERSION:=//p' "$HONK_DIR/Makefile" | head -n 1)
+          ACTUAL=$(cat prepared/honk-core/honk-core.source)
+          [ "$EXPECTED" = "$ACTUAL" ] || {
+            echo "::error::Honk source changed between prepare and build: prepared=$ACTUAL package=$EXPECTED"
+            exit 1
+          }
+          install -D -m 0755 prepared/honk-core/honk-core.bin "$HONK_DIR/files/honk-core.bin"
       - name: Restore exact device config and verify fingerprint
         env:
           BUILD_REPO_DIR: ${{ github.workspace }}/build-repo

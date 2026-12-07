@@ -1,0 +1,22 @@
+diff --git a/luci-app-daeuniverse/root/etc/init.d/daeuniverse b/luci-app-daeuniverse/root/etc/init.d/daeuniverse
+--- a/luci-app-daeuniverse/root/etc/init.d/daeuniverse
++++ b/luci-app-daeuniverse/root/etc/init.d/daeuniverse
+@@ -126,9 +126,17 @@ start_service() {
+     if [ "$core" = "dae" ]; then
+         if ! DAE_LOCATION_ASSET="/usr/share/v2ray" "$prog" validate -c "$config_file"; then
+             logger -t daeuniverse "dae config validation failed for $config_file"
+             return 1
+         fi
+     fi
+ 
++    if [ "$core" = "honk" ] && ! grep -q ' cgroup2 ' /proc/thread-self/mounts; then
++        mkdir -p /sys/fs/cgroup
++        mount -t cgroup2 -o nosuid,nodev,noexec,noatime cgroup2 /sys/fs/cgroup || {
++            logger -t daeuniverse "honk requires cgroup v2; failed to mount cgroup2"
++            return 1
++        }
++    fi
++
+     cleanup_netns
+     hijack_resolv_conf
+ 
