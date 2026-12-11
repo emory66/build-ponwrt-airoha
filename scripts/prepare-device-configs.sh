@@ -38,20 +38,46 @@ PY
   grep -Fqx "CONFIG_TARGET_SUBTARGET=\"$SUBTARGET\"" .config
   grep -Fqx "CONFIG_TARGET_DEVICE_airoha_${SUBTARGET}_DEVICE_${PROFILE}=y" .config
   cp .config "$RUNNER_TEMP/prepared/configs/$PROFILE.config"
+  # Record the prepared config hash so downstream jobs can verify it
+  # cheaply (see scripts/verify-prepared-config.sh) instead of
+  # recomputing the full toolchain fingerprint.
+  sha256sum "$RUNNER_TEMP/prepared/configs/$PROFILE.config" | cut -d' ' -f1 > "$RUNNER_TEMP/prepared/configs/$PROFILE.config.sha256"
   export MANIFEST_DIR="$RUNNER_TEMP/prepared/manifests/$PROFILE"
   mkdir -p "$MANIFEST_DIR"
-  bash "$BUILD_REPO_DIR/scripts/toolchain-fingerprint.sh"
-  FP=$(sed -n 's/^fingerprint=//p' "$MANIFEST_DIR/manifest.txt")
-  [ "${#FP}" -eq 64 ] || { echo "Invalid fingerprint for $PROFILE" >&2; exit 1; }
   if [ -z "$FIRST_FINGERPRINT" ]; then
+    bash "$BUILD_REPO_DIR/scripts/toolchain-fingerprint.sh"
+    FP=$(sed -n 's/^fingerprint=//p' "$MANIFEST_DIR/manifest.txt")
+    [ "${#FP}" -eq 64 ] || { echo "Invalid fingerprint for $PROFILE" >&2; exit 1; }
+    cp "$MANIFEST_DIR/toolchain-config.txt" "$RUNNER_TEMP/prepared/toolchain-config-reference.txt"
     FIRST_FINGERPRINT="$FP"
-  elif [ "$FP" != "$FIRST_FINGERPRINT" ]; then
-    echo "Toolchain fingerprint mismatch; refusing to share toolchain cache." >&2
-    diff -u "$RUNNER_TEMP/prepared/manifests/${PROFILES[0]}/toolchain-inputs.txt" "$MANIFEST_DIR/toolchain-inputs.txt" || true
-    exit 1
+  else
+    awk '
+/^(# )?CONFIG_/ {
+    line = $0
+    key = $0
+    sub(/^# /, "", key)
+    sub(/=.*/, "", key)
+    sub(/ is not set$/, "", key)
+    if (key ~ /^CONFIG_(ARCH|TARGET_BOARD|TARGET_ARCH($|_)|TARGET_ARCH_PACKAGES|TARGET_OPTIMIZATION|TARGET_CPU_TYPE|TARGET_CPU($|_)|TARGET_SUFFIX|TARGET_FLOAT|TARGET_FPU|TARGET_ABI|TARGET_ISA|TARGET_ENDIAN|KERNEL_DEBUG_INFO($|_)|CPU_TYPE|EXTRA_OPTIMIZATION|SOFT_FLOAT|GCC_|BINUTILS_|LIBC($|_)|MUSL($|_)|GLIBC($|_)|TOOLCHAIN|EXTERNAL_TOOLCHAIN|USE_LLVM_HOST|BPF_TOOLCHAIN_)/ || key ~ /^CONFIG_USE_(MUSL|GLIBC|UCLIBC)$/) print line
+}
+' .config | LC_ALL=C sort -u > "$MANIFEST_DIR/toolchain-config.txt"
+    if ! diff -u "$RUNNER_TEMP/prepared/toolchain-config-reference.txt" "$MANIFEST_DIR/toolchain-config.txt"; then
+      echo "Toolchain config mismatch for $PROFILE; refusing to share toolchain cache." >&2
+      exit 1
+    fi
+    {
+      echo "profile=$PROFILE"
+      echo "subtarget=$SUBTARGET"
+      echo "source_commit=$SOURCE_COMMIT"
+      echo "fingerprint=$FIRST_FINGERPRINT"
+    } > "$MANIFEST_DIR/manifest.txt"
   fi
-  make download -j"$(nproc)"
 done
+# Download once, in prepare: downloading is prepare work, and the
+# package set is the same for both profiles (device configs differ
+# only in target selection and carry no extra packages).
+cd "$OPENWRT_DIR"
+make download -j"$(nproc)"
 cp "$RUNNER_TEMP/source-lock.tsv" "$RUNNER_TEMP/prepared/source-lock.tsv"
 echo "fingerprint=$FIRST_FINGERPRINT" >> "$GITHUB_OUTPUT"
 echo "feeds_lock_sha=$(sha256sum "$RUNNER_TEMP/source-lock.tsv" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"

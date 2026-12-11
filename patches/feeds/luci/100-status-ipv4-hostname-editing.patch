@@ -219,15 +219,14 @@ index 99856f2..68d03db 100644
  
  			// Note: "disabled: false" doesn't work
  			let disabled = null;
-@@ -211,7 +237,7 @@ return baseclass.extend({
- 				disabled = true;
- 
+@@ -213,6 +239,6 @@ return baseclass.extend({
  			const columns = [
 -				'%h'.format(host || '-'),
 +				deviceAliases.renderHostnameCell(Object.assign({}, lease, { macaddr: mac }), host || '-', false),
  				lease.ip6addrs ? lease.ip6addrs.join('<br />') : lease.ip6addr,
  				duid || '-',
- 				iaid || '-',
+ 				exp
+ 			];
 diff --git a/modules/luci-mod-status/root/usr/share/rpcd/acl.d/luci-mod-status-index.json b/modules/luci-mod-status/root/usr/share/rpcd/acl.d/luci-mod-status-index.json
 index 956799e..1fa4ebd 100644
 --- a/modules/luci-mod-status/root/usr/share/rpcd/acl.d/luci-mod-status-index.json

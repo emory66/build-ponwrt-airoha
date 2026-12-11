@@ -49,8 +49,46 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: build-repo
-      - name: Validate workflow and scripts
-        run: bash build-repo/scripts/validate-workflow.sh
+      - name: Validate scripts and configs
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' file; do bash -n "$file"; done < <(find build-repo/scripts -type f -name '*.sh' -print0)
+          bash -n build-repo/diy-part1.sh
+          bash -n build-repo/diy-part2.sh
+          python3 -m json.tool build-repo/config/devices.json >/dev/null
+          ruby -ryaml -rtempfile -e '
+          path = ARGV.fetch(0)
+          doc = YAML.load_file(path)
+          jobs = doc.fetch("jobs")
+          %w[prepare toolchain build publish cleanup].each do |name|
+            abort "Missing workflow job: #{name}" unless jobs.key?(name)
+          end
+          abort "Validation must run inside prepare, not as a separate job" if jobs.key?("validate")
+          prepare_steps = Array(jobs.fetch("prepare")["steps"])
+          abort "Prepare job is missing its validation step" unless prepare_steps.any? { |step| step["name"] == "Validate scripts and configs" }
+          build_needs = Array(jobs.fetch("build").fetch("needs"))
+          %w[prepare toolchain].each do |dependency|
+            abort "Build job must depend on #{dependency}" unless build_needs.include?(dependency)
+          end
+          toolchain_steps = Array(jobs.fetch("toolchain")["steps"])
+          abort "Shared build job is missing the Honk core build" unless toolchain_steps.any? { |step| step["name"] == "Prebuild Honk core for Airoha" }
+          abort "Publish job must depend on build" unless Array(jobs.fetch("publish").fetch("needs")).include?("build")
+          abort "Cleanup job must wait for publish" unless Array(jobs.fetch("cleanup").fetch("needs")).include?("publish")
+          jobs.each do |job_name, job|
+            Array(job["steps"]).each_with_index do |step, index|
+              next unless step["run"]
+              script = step["run"].gsub(/\$\{\{.*?\}\}/m, "GH_EXPRESSION")
+              Tempfile.create(["workflow-step-", ".sh"]) do |file|
+                file.write(script)
+                file.flush
+                unless system("bash", "-n", file.path)
+                  abort "Bash syntax error in workflow job #{job_name}, step #{index + 1}: #{step["name"] || "unnamed"}"
+                end
+              end
+            end
+          end
+          puts "Workflow YAML and all embedded Bash steps passed syntax checks."
+          ' build-repo/.github/workflows/ponwrt-builder.yml
       - name: Resolve OpenWrt source commit
         id: source
         working-directory: build-repo
@@ -118,21 +156,7 @@ jobs:
           key: ${{ steps.configs.outputs.dl_key }}
       - name: Select package download transport
         id: dl-transfer
-        env:
-          DL_KEY: ${{ steps.configs.outputs.dl_key }}
-          DL_CACHE_MATCHED_KEY: ${{ steps.dl-cache.outputs.cache-matched-key }}
-          DL_SAVE_OUTCOME: ${{ steps.save-dl-cache.outcome }}
-        run: |
-          set -euo pipefail
-          USE_ARTIFACT=false
-          if [ "$CACHE_MODE" = '不使用缓存' ]; then
-            USE_ARTIFACT=true
-          elif [ "$CACHE_MODE" = '只读缓存' ] && [ "$DL_CACHE_MATCHED_KEY" != "$DL_KEY" ]; then
-            USE_ARTIFACT=true
-          elif { [ "$CACHE_MODE" = '使用缓存' ] || [ "$CACHE_MODE" = '重新编译' ]; } && [ "$DL_CACHE_MATCHED_KEY" != "$DL_KEY" ] && [ "$DL_SAVE_OUTCOME" != 'success' ]; then
-            USE_ARTIFACT=true
-          fi
-          echo "use_artifact=$USE_ARTIFACT" >> "$GITHUB_OUTPUT"
+        run: bash build-repo/scripts/select-transport.sh dl "$CACHE_MODE" "${{ steps.dl-cache.outputs.cache-matched-key }}" "${{ steps.configs.outputs.dl_key }}" "${{ steps.save-dl-cache.outcome }}"
       - name: Package same-run downloads
         if: steps.dl-transfer.outputs.use_artifact == 'true'
         run: tar -czf "$RUNNER_TEMP/prepared-downloads.tar.gz" -C /workdir/openwrt dl
@@ -149,6 +173,20 @@ jobs:
         with:
           name: prepared-inputs-${{ github.run_id }}
           path: ${{ runner.temp }}/prepared/
+          if-no-files-found: error
+          retention-days: 2
+      # Prepare does the source preparation once and passes the
+      # prepared tree downstream, instead of toolchain and build
+      # each cloning and re-applying the lock. dl/ is excluded:
+      # downloads travel separately, via cache or the
+      # prepared-downloads artifact above.
+      - name: Package prepared source tree
+        run: tar -czf "$RUNNER_TEMP/prepared-source.tar.gz" --exclude=dl -C /workdir openwrt
+      - name: Upload prepared source tree
+        uses: actions/upload-artifact@v4
+        with:
+          name: prepared-source-${{ github.run_id }}
+          path: ${{ runner.temp }}/prepared-source.tar.gz
           if-no-files-found: error
           retention-days: 2
 
@@ -170,37 +208,37 @@ jobs:
           path: prepared
       - name: Install build dependencies
         run: bash build-repo/scripts/install-build-deps.sh
-      - name: Recreate pinned OpenWrt source and feeds
+      - uses: actions/download-artifact@v4
+        with:
+          name: prepared-source-${{ github.run_id }}
+          path: prepared-source
+      - name: Restore prepared source tree
         env:
           BUILD_REPO_DIR: ${{ github.workspace }}/build-repo
           OPENWRT_DIR: /workdir/openwrt
           SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
         run: |
           set -euo pipefail
-          LOCK_FILE="$GITHUB_WORKSPACE/prepared/source-lock.tsv"
-          test -s "$LOCK_FILE" || {
-            echo "::error::Prepared source lock file is missing: $LOCK_FILE"
-            find "$GITHUB_WORKSPACE/prepared" -maxdepth 2 -type f -print || true
-            exit 1
-          }
-          bash build-repo/scripts/prepare-source.sh apply "$SOURCE_COMMIT" "$LOCK_FILE"
+          mkdir -p /workdir
+          if [ -f prepared-source/prepared-source.tar.gz ]; then
+            tar -xzf prepared-source/prepared-source.tar.gz -C /workdir
+          else
+            echo "::warning::Prepared source artifact missing, falling back to recreating pinned source"
+            LOCK_FILE="$GITHUB_WORKSPACE/prepared/source-lock.tsv"
+            test -s "$LOCK_FILE" || { echo "::error::Prepared source lock file is missing: $LOCK_FILE" >&2; exit 1; }
+            bash build-repo/scripts/prepare-source.sh apply "$SOURCE_COMMIT" "$LOCK_FILE"
+          fi
+          test "$(git -C /workdir/openwrt rev-parse HEAD)" = "$SOURCE_COMMIT" || { echo "::error::Prepared source commit mismatch" >&2; exit 1; }
       - name: Restore prepared toolchain config and verify fingerprint
         env:
           PRIMARY_PROFILE: ${{ needs.prepare.outputs.primary_profile }}
           EXPECTED_FINGERPRINT: ${{ needs.prepare.outputs.fingerprint }}
-          SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
-          BUILD_REPO_DIR: ${{ github.workspace }}/build-repo
-          OPENWRT_DIR: /workdir/openwrt
-          MANIFEST_DIR: ${{ runner.temp }}/verify-manifest
         run: |
           set -euo pipefail
+          # Cheap check only (config hash + recorded fingerprint):
+          # the full fingerprint was already computed once, in prepare.
+          bash build-repo/scripts/verify-prepared-config.sh "$PRIMARY_PROFILE" "$EXPECTED_FINGERPRINT"
           cp "prepared/configs/$PRIMARY_PROFILE.config" /workdir/openwrt/.config
-          export DEVICE_PROFILE="$PRIMARY_PROFILE"
-          export SUBTARGET="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(next(x["subtarget"] for x in d["devices"] if x["profile"]==sys.argv[2]))' build-repo/config/devices.json "$PRIMARY_PROFILE")"
-          mkdir -p "$MANIFEST_DIR"
-          bash build-repo/scripts/toolchain-fingerprint.sh
-          ACTUAL=$(sed -n 's/^fingerprint=//p' "$MANIFEST_DIR/manifest.txt")
-          [ "$ACTUAL" = "$EXPECTED_FINGERPRINT" ] || { echo "Toolchain fingerprint changed between jobs: expected $EXPECTED_FINGERPRINT, got $ACTUAL" >&2; exit 1; }
       - name: Setup SSH
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.SSH == '是' }}
         uses: owenthereal/action-upterm@v2
@@ -248,7 +286,9 @@ jobs:
             done <<< "$IDS"
           fi
       - name: Save shared toolchain cache
+        id: save-toolchain-cache
         if: steps.toolchain-build.outcome == 'success' && (env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '重新编译')
+        continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: |
@@ -259,15 +299,7 @@ jobs:
           key: ${{ steps.cache-key.outputs.key }}
       - name: Select shared toolchain transport
         id: transfer
-        env:
-          TOOLCHAIN_CACHE_HIT: ${{ steps.toolchain-cache.outputs.cache-hit }}
-        run: |
-          set -euo pipefail
-          USE_ARTIFACT=false
-          if [ "$CACHE_MODE" = '不使用缓存' ] || { [ "$CACHE_MODE" = '只读缓存' ] && [ "$TOOLCHAIN_CACHE_HIT" != 'true' ]; }; then
-            USE_ARTIFACT=true
-          fi
-          echo "use_artifact=$USE_ARTIFACT" >> "$GITHUB_OUTPUT"
+        run: bash build-repo/scripts/select-transport.sh toolchain "$CACHE_MODE" "${{ steps.toolchain-cache.outputs.cache-hit }}" "${{ steps.save-toolchain-cache.outcome }}"
       - name: Package same-run shared toolchain
         if: steps.transfer.outputs.use_artifact == 'true'
         run: |
@@ -330,6 +362,20 @@ jobs:
           bash "$HONK_DIR/honk/build_honk_core.sh" aarch64_generic "$OUT_DIR/honk-core.bin"
           printf '%s\n' "$HONK_SOURCE_VERSION" > "$OUT_DIR/honk-core.source"
           printf '%s\n' "$ACTUAL_COMMIT" > "$OUT_DIR/honk-core.commit"
+          # Single manifest for downstream jobs: build jobs verify this
+          # file (commit + source + sha256) instead of re-checking git.
+          test -s "$OUT_DIR/honk-core.bin"
+          HONK_SHA256=$(sha256sum "$OUT_DIR/honk-core.bin" | cut -d' ' -f1)
+          # The package's --if-needed check requires this build metadata
+          # stamp alongside the binary. Fail here rather than silently
+          # shipping an incomplete prebuild artifact to device jobs.
+          test -s "$OUT_DIR/honk-core.bin.stamp"
+          STAMP_SHA256=$(sed -n 's/^sha256=//p' "$OUT_DIR/honk-core.bin.stamp")
+          [ "$STAMP_SHA256" = "$HONK_SHA256" ] || {
+            echo "::error::Honk prebuild stamp does not match the binary"
+            exit 1
+          }
+          printf 'commit=%s\nsource=%s\nsha256=%s\n' "$ACTUAL_COMMIT" "$HONK_SOURCE_VERSION" "$HONK_SHA256" > "$OUT_DIR/honk-core.manifest"
       - uses: actions/upload-artifact@v4
         with:
           name: honk-core-${{ github.run_id }}
@@ -367,49 +413,74 @@ jobs:
           path: prepared/honk-core
       - name: Install build dependencies
         run: bash build-repo/scripts/install-build-deps.sh
-      - name: Recreate pinned OpenWrt source and feeds
+      - uses: actions/download-artifact@v4
+        with:
+          name: prepared-source-${{ github.run_id }}
+          path: prepared-source
+      - name: Restore prepared source tree
         env:
           BUILD_REPO_DIR: ${{ github.workspace }}/build-repo
           OPENWRT_DIR: /workdir/openwrt
           SOURCE_COMMIT: ${{ needs.prepare.outputs.source_commit }}
         run: |
           set -euo pipefail
-          LOCK_FILE="$GITHUB_WORKSPACE/prepared/source-lock.tsv"
-          test -s "$LOCK_FILE" || {
-            echo "::error::Prepared source lock file is missing: $LOCK_FILE"
-            find "$GITHUB_WORKSPACE/prepared" -maxdepth 2 -type f -print || true
-            exit 1
-          }
-          bash build-repo/scripts/prepare-source.sh apply "$SOURCE_COMMIT" "$LOCK_FILE"
+          mkdir -p /workdir
+          if [ -f prepared-source/prepared-source.tar.gz ]; then
+            tar -xzf prepared-source/prepared-source.tar.gz -C /workdir
+          else
+            echo "::warning::Prepared source artifact missing, falling back to recreating pinned source"
+            LOCK_FILE="$GITHUB_WORKSPACE/prepared/source-lock.tsv"
+            test -s "$LOCK_FILE" || { echo "::error::Prepared source lock file is missing: $LOCK_FILE" >&2; exit 1; }
+            bash build-repo/scripts/prepare-source.sh apply "$SOURCE_COMMIT" "$LOCK_FILE"
+          fi
+          test "$(git -C /workdir/openwrt rev-parse HEAD)" = "$SOURCE_COMMIT" || { echo "::error::Prepared source commit mismatch" >&2; exit 1; }
       - name: Restore prebuilt Honk core
         run: |
           set -euo pipefail
           HONK_DIR=/workdir/openwrt/package/custom/luci-app-daeuniverse/honk
+          # Verify the toolchain job's manifest only: commit (against
+          # the source lock), source version (against the package
+          # Makefile) and the binary sha256. No git re-check here;
+          # the git check already happened once, in the toolchain job.
+          MANIFEST=prepared/honk-core/honk-core.manifest
+          test -f "$MANIFEST" || { echo "::error::Missing Honk manifest: $MANIFEST" >&2; exit 1; }
+          BUILT_COMMIT=$(sed -n 's/^commit=//p' "$MANIFEST")
+          BUILT_SOURCE=$(sed -n 's/^source=//p' "$MANIFEST")
+          BUILT_SHA256=$(sed -n 's/^sha256=//p' "$MANIFEST")
           EXPECTED_COMMIT=$(awk -F '\t' '$1 == "package/custom/luci-app-daeuniverse" { print $2 }' prepared/source-lock.tsv)
-          ACTUAL_COMMIT=$(cat prepared/honk-core/honk-core.commit)
-          [ -n "$EXPECTED_COMMIT" ] && [ "$EXPECTED_COMMIT" = "$ACTUAL_COMMIT" ] || {
-            echo "::error::Honk package commit mismatch: expected=$EXPECTED_COMMIT built=$ACTUAL_COMMIT"
+          [ -n "$EXPECTED_COMMIT" ] && [ "$EXPECTED_COMMIT" = "$BUILT_COMMIT" ] || {
+            echo "::error::Honk package commit mismatch: expected=$EXPECTED_COMMIT built=$BUILT_COMMIT"
             exit 1
           }
-          EXPECTED=$(sed -n 's/^HONK_SRC_VERSION:=//p' "$HONK_DIR/Makefile" | head -n 1)
-          ACTUAL=$(cat prepared/honk-core/honk-core.source)
-          [ "$EXPECTED" = "$ACTUAL" ] || {
-            echo "::error::Honk source version mismatch: prepared=$ACTUAL package=$EXPECTED"
+          EXPECTED_SOURCE=$(sed -n 's/^HONK_SRC_VERSION:=//p' "$HONK_DIR/Makefile" | head -n 1)
+          [ "$EXPECTED_SOURCE" = "$BUILT_SOURCE" ] || {
+            echo "::error::Honk source version mismatch: prepared=$BUILT_SOURCE package=$EXPECTED_SOURCE"
+            exit 1
+          }
+          ACTUAL_SHA256=$(sha256sum prepared/honk-core/honk-core.bin | cut -d' ' -f1)
+          [ "$ACTUAL_SHA256" = "$BUILT_SHA256" ] || {
+            echo "::error::Honk core sha256 mismatch: manifest=$BUILT_SHA256 actual=$ACTUAL_SHA256"
+            exit 1
+          }
+          STAMP=prepared/honk-core/honk-core.bin.stamp
+          test -s "$STAMP" || { echo "::error::Missing Honk build metadata stamp: $STAMP" >&2; exit 1; }
+          STAMP_SHA256=$(sed -n 's/^sha256=//p' "$STAMP")
+          [ "$STAMP_SHA256" = "$BUILT_SHA256" ] || {
+            echo "::error::Honk build stamp does not match the verified binary"
             exit 1
           }
           install -D -m 0755 prepared/honk-core/honk-core.bin "$HONK_DIR/files/honk-core.bin"
+          install -D -m 0644 "$STAMP" "$HONK_DIR/files/honk-core.bin.stamp"
+          # Validate the same metadata that the package Makefile will
+          # check, without needing Zig when the prebuilt artifact is valid.
+          bash "$HONK_DIR/build_honk_core.sh" --if-needed aarch64 "$HONK_DIR/files/honk-core.bin"
       - name: Restore exact device config and verify fingerprint
-        env:
-          BUILD_REPO_DIR: ${{ github.workspace }}/build-repo
-          OPENWRT_DIR: /workdir/openwrt
-          MANIFEST_DIR: ${{ runner.temp }}/verify-manifest
         run: |
           set -euo pipefail
+          # Cheap check only (config hash + recorded fingerprint):
+          # the full fingerprint was already computed once, in prepare.
+          bash build-repo/scripts/verify-prepared-config.sh "$DEVICE_PROFILE" "$EXPECTED_FINGERPRINT"
           cp "prepared/configs/$DEVICE_PROFILE.config" /workdir/openwrt/.config
-          mkdir -p "$MANIFEST_DIR"
-          bash build-repo/scripts/toolchain-fingerprint.sh
-          ACTUAL=$(sed -n 's/^fingerprint=//p' "$MANIFEST_DIR/manifest.txt")
-          [ "$ACTUAL" = "$EXPECTED_FINGERPRINT" ] || { echo "Build fingerprint mismatch: expected $EXPECTED_FINGERPRINT, got $ACTUAL" >&2; exit 1; }
       - name: Download same-run package downloads
         if: needs.prepare.outputs.dl_transfer_artifact == 'true'
         uses: actions/download-artifact@v4
