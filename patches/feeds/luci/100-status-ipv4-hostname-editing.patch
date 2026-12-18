@@ -1,11 +1,49 @@
+diff --git a/modules/luci-base/htdocs/luci-static/resources/tools/dhcp.js b/modules/luci-base/htdocs/luci-static/resources/tools/dhcp.js
+index 006b63b..11d4546 100644
+--- a/modules/luci-base/htdocs/luci-static/resources/tools/dhcp.js
++++ b/modules/luci-base/htdocs/luci-static/resources/tools/dhcp.js
+@@ -273,12 +273,15 @@ return baseclass.extend({
+ 
+ 	/*
+ 	 * Return the cells of a DHCPv4 lease table row (see leaseTable4()); hosts is the Hosts object
+-	 * of network.getHostHints(), fingerprints those of network.fetchFingerprints()
++	 * of network.getHostHints(), fingerprints those of network.fetchFingerprints(). The optional
++	 * renderHostname callback receives the hostname string and returns its cell content.
+ 	 */
+-	leaseColumns4(lease, hosts, fingerprints) {
++	leaseColumns4(lease, hosts, fingerprints, renderHostname) {
++		const hostname = hostname4(lease, hosts) || '-';
++
+ 		return [
+ 			...(this.odhcpdServesDHCPv4() ? [ lease.interface || '-' ] : []),
+-			'%h'.format(hostname4(lease, hosts) || '-'),
++			renderHostname ? renderHostname(hostname) : '%h'.format(hostname),
+ 			lease.ipaddr,
+ 			'%h'.format(network.formatMACAddr(lease.macaddr, fingerprints)),
+ 			lease.duid || '-',
+@@ -288,10 +291,12 @@ return baseclass.extend({
+ 	},
+ 
+ 	/* Return the cells of a DHCPv6 lease table row, see leaseTable6() and leaseColumns4() */
+-	leaseColumns6(lease, hosts) {
++	leaseColumns6(lease, hosts, renderHostname) {
++		const hostname = hostname6(lease, hosts) || '-';
++
+ 		return [
+ 			...(this.odhcpdServesDHCPv6() ? [ lease.interface || '-' ] : []),
+-			'%h'.format(hostname6(lease, hosts) || '-'),
++			renderHostname ? renderHostname(hostname) : '%h'.format(hostname),
+ 			addresses6(lease),
+ 			lease.duid || '-',
+ 			lease.iaid || '-',
 diff --git a/modules/luci-base/po/zh_Hans/base.po b/modules/luci-base/po/zh_Hans/base.po
-index 5a2bce2..828ad31 100644
+index 5a65838..9be85fd 100644
 --- a/modules/luci-base/po/zh_Hans/base.po
 +++ b/modules/luci-base/po/zh_Hans/base.po
-@@ -16581,3 +16581,87 @@ msgstr "温度"
+@@ -16600,3 +16600,87 @@ msgstr "移远蜂窝网络"
  
- #~ msgid "Set Static"
- #~ msgstr "设为静态"
+ msgid "Temperature"
+ msgstr "温度"
 +
 +#: modules/luci-mod-status/htdocs/luci-static/resources/tools/device-aliases.js
 +msgid "A valid MAC address is required."
@@ -91,10 +129,10 @@ index 5a2bce2..828ad31 100644
 +msgid "You do not have permission to edit hostnames."
 +msgstr "您没有编辑主机名的权限。"
 diff --git a/modules/luci-mod-status/Makefile b/modules/luci-mod-status/Makefile
-index 6b86e84..21d8aa5 100644
+index 0269fc7..1afe6db 100644
 --- a/modules/luci-mod-status/Makefile
 +++ b/modules/luci-mod-status/Makefile
-@@ -13,6 +13,10 @@ PKG_RELEASE:=4
+@@ -13,6 +13,10 @@ PKG_RELEASE:=5
  PKG_BUILD_DEPENDS:=iwinfo
  PKG_LICENSE:=Apache-2.0
  
@@ -105,149 +143,6 @@ index 6b86e84..21d8aa5 100644
  include ../../luci.mk
  
  # call BuildPackage - OpenWrt buildroot signature
-diff --git a/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/40_dhcp.js b/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/40_dhcp.js
-index 99856f2..68d03db 100644
---- a/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/40_dhcp.js
-+++ b/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/40_dhcp.js
-@@ -4,6 +4,13 @@
- 'require uci';
- 'require network';
- 'require validation';
-+'require tools.device-aliases as deviceAliases';
-+
-+// Extract the Ethernet MAC embedded in a DUID-LLT (type 1) or DUID-LL (type 3)
-+function duidToMAC(duid) {
-+	const m = /^(?:00010001[0-9a-f]{8}|00030001)([0-9a-f]{12})$/.exec(duid ?? '');
-+	return m ? deviceAliases.normalizeMac(m[1].replace(/(..)(?!$)/g, '$1:')) : null;
-+}
- 
- const callLuciDHCPLeases = rpc.declare({
- 	object: 'luci-rpc',
-@@ -22,13 +29,16 @@ return baseclass.extend({
- 	isMACStatic: {},
- 	isDUIDStatic: {},
- 	isDUIDIAIDStatic: {},
-+	staticDUIDMAC: {},
-+	staticDUIDIAIDMAC: {},
- 
- 	load() {
- 		return Promise.all([
- 			callLuciDHCPLeases(),
- 			network.getHostHints(),
- 			L.hasSystemFeature('ufpd') ? callUfpList() : null,
--			L.resolveDefault(uci.load('dhcp'))
-+			L.resolveDefault(uci.load('dhcp')),
-+			deviceAliases.loadAliases()
- 		]);
- 	},
- 
-@@ -91,8 +101,13 @@ return baseclass.extend({
- 		this.isMACStatic = Object.create(null);
- 		this.isDUIDStatic = Object.create(null);
- 		this.isDUIDIAIDStatic = Object.create(null);
-+		this.staticDUIDMAC = Object.create(null);
-+		this.staticDUIDIAIDMAC = Object.create(null);
- 
- 		for (const host of uci.sections('dhcp', 'host')) {
-+			// Only map a DUID to a MAC when the static lease names exactly one device
-+			const staticMACs = [ ...new Set(L.toArray(host.mac).map(deviceAliases.normalizeMac).filter(m => m)) ];
-+			const staticMAC = staticMACs.length == 1 ? staticMACs[0] : null;
- 
- 			for (const mac of L.toArray(host.mac).map(m => m.toLowerCase()))
- 				this.isMACStatic[mac] = true;
-@@ -100,10 +115,16 @@ return baseclass.extend({
- 			for (const duid_iaid of L.toArray(host.duid).map(m => m.toLowerCase())) {
- 				const parts = duid_iaid.split('%').length;
- 
--				if (parts == 1)
-+				if (parts == 1) {
- 					this.isDUIDStatic[duid_iaid] = true;
--				else if (parts == 2)
-+					if (staticMAC)
-+						this.staticDUIDMAC[duid_iaid] ??= staticMAC;
-+				}
-+				else if (parts == 2) {
- 					this.isDUIDIAIDStatic[duid_iaid] = true;
-+					if (staticMAC)
-+						this.staticDUIDIAIDMAC[duid_iaid] ??= staticMAC;
-+				}
- 			}
- 		};
- 
-@@ -139,11 +160,11 @@ return baseclass.extend({
- 			else if (lease.hostname)
- 				host = lease.hostname;
- 
--			if (macaddr)
-+			if (macaddr && typeof(lease.macaddr) == 'string')
- 				vendor = macaddr[lease.macaddr.toLowerCase()]?.vendor ?? null;
- 
- 			const columns = [
--				'%h'.format(host || '-'),
-+				deviceAliases.renderHostnameCell(lease, host || '-', !isReadonlyView),
- 				lease.ipaddr,
- 				'%h'.format(vendor ? lease.macaddr + ` (${vendor})` : lease.macaddr),
- 				lease.duid || '-',
-@@ -188,18 +209,23 @@ return baseclass.extend({
- 			else
- 				exp = '%t'.format(lease.expires);
- 
--			const hint = lease.macaddr ? machints.filter(function(h) { return h[0] == lease.macaddr })[0] : null;
-+			const duid = lease.duid?.toLowerCase();
-+			const iaid = lease.iaid?.toLowerCase();
-+
-+			// Resolve the MAC from the lease or DUID first, then static leases
-+			let mac = deviceAliases.normalizeMac(lease.macaddr) ?? duidToMAC(duid);
-+			if (!mac && duid && iaid)
-+				mac = this.staticDUIDIAIDMAC[`${duid}%${iaid}`];
-+			if (!mac && duid)
-+				mac = this.staticDUIDMAC[duid];
-+
-+			const hint = mac ? machints.filter(function(h) { return deviceAliases.normalizeMac(h[0]) == mac })[0] : null;
- 			let host = null;
- 
--			if (hint && lease.hostname && lease.hostname != hint[1] && lease.ip6addr != hint[1])
-+			if (hint && lease.hostname && lease.hostname != hint[1])
- 				host = '%s (%s)'.format(lease.hostname, hint[1]);
- 			else if (lease.hostname)
- 				host = lease.hostname;
--			else if (hint)
--				host = hint[1];
--
--			const duid = lease.duid?.toLowerCase();
--			const iaid = lease.iaid?.toLowerCase();
- 
- 			// Note: "disabled: false" doesn't work
- 			let disabled = null;
-@@ -213,6 +239,6 @@ return baseclass.extend({
- 			const columns = [
--				'%h'.format(host || '-'),
-+				deviceAliases.renderHostnameCell(Object.assign({}, lease, { macaddr: mac }), host || '-', false),
- 				lease.ip6addrs ? lease.ip6addrs.join('<br />') : lease.ip6addr,
- 				duid || '-',
- 				exp
- 			];
-diff --git a/modules/luci-mod-status/root/usr/share/rpcd/acl.d/luci-mod-status-index.json b/modules/luci-mod-status/root/usr/share/rpcd/acl.d/luci-mod-status-index.json
-index 956799e..1fa4ebd 100644
---- a/modules/luci-mod-status/root/usr/share/rpcd/acl.d/luci-mod-status-index.json
-+++ b/modules/luci-mod-status/root/usr/share/rpcd/acl.d/luci-mod-status-index.json
-@@ -2,6 +2,7 @@
- 	"luci-mod-status-index": {
- 		"description": "Grant access to main status display",
- 		"read": {
-+			"uci": [ "device_aliases" ],
- 			"file": {
- 				"/etc/board.json": [ "read" ],
- 				"/proc/sys/net/netfilter/nf_conntrack_count": [ "read" ],
-@@ -15,7 +16,7 @@
- 			}
- 		},
- 		"write": {
--			"uci": [ "dhcp" ]
-+			"uci": [ "dhcp", "device_aliases" ]
- 		}
- 	},
- 
 diff --git a/modules/luci-mod-status/htdocs/luci-static/resources/tools/device-aliases.css b/modules/luci-mod-status/htdocs/luci-static/resources/tools/device-aliases.css
 new file mode 100644
 index 0000000..ca8eb63
@@ -785,6 +680,90 @@ index 0000000..806f6cd
 +	saveName,
 +	clearName(mac, baseline) { return saveName(mac, '', baseline); }
 +});
+diff --git a/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/40_dhcp.js b/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/40_dhcp.js
+index bada283..1d238f2 100644
+--- a/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/40_dhcp.js
++++ b/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/40_dhcp.js
+@@ -5,6 +5,13 @@
+ 'require validation';
+ 'require ui';
+ 'require tools.dhcp as dhcptools';
++'require tools.device-aliases as deviceAliases';
++
++// Extract the Ethernet MAC embedded in a DUID-LLT (type 1) or DUID-LL (type 3)
++function duidToMAC(duid) {
++	const m = /^(?:00010001[0-9a-f]{8}|00030001)([0-9a-f]{12})$/.exec(duid ?? '');
++	return m ? deviceAliases.normalizeMac(m[1].replace(/(..)(?!$)/g, '$1:')) : null;
++}
+ 
+ return baseclass.extend({
+ 	title: _('DHCP Leases'),
+@@ -14,7 +21,8 @@ return baseclass.extend({
+ 			dhcptools.getLeases(),
+ 			network.getHostHints(),
+ 			network.fetchFingerprints(),
+-			L.resolveDefault(uci.load('dhcp'))
++			L.resolveDefault(uci.load('dhcp')),
++			deviceAliases.loadAliases()
+ 		]);
+ 	},
+ 
+@@ -157,12 +165,33 @@ return baseclass.extend({
+ 			return E('em', _('No active leases found'));
+ 		const isReadonlyView = !L.hasViewPermission();
+ 
++		// Map static-lease DUIDs to a MAC for alias lookup, but only when the
++		// static lease names exactly one device
++		const staticDUIDMAC = Object.create(null);
++		const staticDUIDIAIDMAC = Object.create(null);
++
++		for (const host of uci.sections('dhcp', 'host')) {
++			const staticMACs = [ ...new Set(L.toArray(host.mac).map(deviceAliases.normalizeMac).filter(m => m)) ];
++			const staticMAC = staticMACs.length == 1 ? staticMACs[0] : null;
++
++			if (!staticMAC)
++				continue;
++
++			for (const duid_iaid of L.toArray(host.duid).map(m => m.toLowerCase())) {
++				if (duid_iaid.split('%').length == 1)
++					staticDUIDMAC[duid_iaid] ??= staticMAC;
++				else
++					staticDUIDIAIDMAC[duid_iaid] ??= staticMAC;
++			}
++		}
++
+ 		const actions = () => isReadonlyView ? [] : [ E('th', { 'class': 'th cbi-section-actions' }, _('Actions')) ];
+ 
+ 		const table4 = dhcptools.leaseTable4({ 'id': 'status_leases4', 'class': 'table leases' }, actions());
+ 
+ 		cbi_update_table(table4, leases4.map(L.bind(function(lease) {
+-			const columns = dhcptools.leaseColumns4(lease, hosts, macaddr);
++			const columns = dhcptools.leaseColumns4(lease, hosts, macaddr,
++				hostname => deviceAliases.renderHostnameCell(lease, hostname, !isReadonlyView));
+ 
+ 			if (!isReadonlyView && lease.macaddr != null)
+ 				columns.push(E('div', {}, [
+@@ -176,7 +205,19 @@ return baseclass.extend({
+ 		const table6 = dhcptools.leaseTable6({ 'id': 'status_leases6', 'class': 'table leases6' }, actions());
+ 
+ 		cbi_update_table(table6, leases6.filter(lease => !lease.self_generated).map(L.bind(function(lease) {
+-			const columns = dhcptools.leaseColumns6(lease, hosts);
++			// Resolve the MAC from the lease or DUID first, then static leases
++			const duid = lease.duid?.toLowerCase();
++			const iaid = lease.iaid?.toLowerCase();
++			let mac = deviceAliases.normalizeMac(lease.macaddr) ?? duidToMAC(duid);
++
++			if (!mac && duid && iaid)
++				mac = staticDUIDIAIDMAC[`${duid}%${iaid}`];
++			if (!mac && duid)
++				mac = staticDUIDMAC[duid];
++
++			const lease6 = mac ? Object.assign({}, lease, { macaddr: mac }) : lease;
++			const columns = dhcptools.leaseColumns6(lease6, hosts,
++				hostname => deviceAliases.renderHostnameCell(lease6, hostname, false));
+ 
+ 			if (!isReadonlyView && lease.duid)
+ 				columns.push(E('div', {}, [
 diff --git a/modules/luci-mod-status/root/etc/config/device_aliases b/modules/luci-mod-status/root/etc/config/device_aliases
 new file mode 100644
 index 0000000..cb985f1
@@ -800,3 +779,24 @@ index 0000000..82fc281
 +++ b/modules/luci-mod-status/root/lib/upgrade/keep.d/luci-device-aliases
 @@ -0,0 +1 @@
 +/etc/config/device_aliases
+diff --git a/modules/luci-mod-status/root/usr/share/rpcd/acl.d/luci-mod-status-index.json b/modules/luci-mod-status/root/usr/share/rpcd/acl.d/luci-mod-status-index.json
+index 1358f31..2c6f6b6 100644
+--- a/modules/luci-mod-status/root/usr/share/rpcd/acl.d/luci-mod-status-index.json
++++ b/modules/luci-mod-status/root/usr/share/rpcd/acl.d/luci-mod-status-index.json
+@@ -2,6 +2,7 @@
+ 	"luci-mod-status-index": {
+ 		"description": "Grant access to main status display",
+ 		"read": {
++			"uci": [ "device_aliases" ],
+ 			"file": {
+ 				"/etc/board.json": [ "read" ],
+ 				"/proc/sys/net/netfilter/nf_conntrack_count": [ "read" ],
+@@ -15,7 +16,7 @@
+ 			}
+ 		},
+ 		"write": {
+-			"uci": [ "dhcp" ]
++			"uci": [ "dhcp", "device_aliases" ]
+ 		}
+ 	},
+ 
