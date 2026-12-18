@@ -24,7 +24,10 @@ awk '
 }
 ' .config | LC_ALL=C sort -u > "$OUT/toolchain-config.txt"
 git ls-tree -r HEAD -- tools toolchain include rules.mk target/linux/airoha > "$OUT/toolchain-source-tree.txt"
-git diff --binary HEAD -- tools toolchain include rules.mk target/linux/airoha > "$OUT/toolchain-source-diff.patch"
+# Kernel config fragments are excluded from the diff: they do not change the
+# host/cross toolchain, and toolchain-relevant symbols they set already flow
+# into .config and are captured by toolchain-config.txt above.
+git diff --binary HEAD -- tools toolchain include rules.mk target/linux/airoha ':(exclude)target/linux/airoha/*/config-*' > "$OUT/toolchain-source-diff.patch"
 SOURCE_TREE_HASH=$(sha256sum "$OUT/toolchain-source-tree.txt" | cut -d' ' -f1)
 SOURCE_DIFF_HASH=$(sha256sum "$OUT/toolchain-source-diff.patch" | cut -d' ' -f1)
 BUILD_REPO_PATH="$BUILD_REPO_DIR"
@@ -32,7 +35,21 @@ case "$BUILD_REPO_PATH" in
   /*) ;;
   *) BUILD_REPO_PATH="$GITHUB_WORKSPACE/$BUILD_REPO_PATH" ;;
 esac
-PATCH_HASH=$(find "$BUILD_REPO_PATH/patches/openwrt" -type f -name '*.patch' -print0 2>/dev/null | sort -z | xargs -0 -r sha256sum | sha256sum | cut -d' ' -f1)
+# Same exclusion for repository patches: a patch touching only kernel config
+# fragments (e.g. enabling ARM64 AES) must not bust the toolchain cache.
+PATCH_FILES=()
+while IFS= read -r -d '' patch_file; do
+  touched=$(sed -n 's|^diff --git a/.* b/||p' "$patch_file")
+  if [ -n "$touched" ] && ! printf '%s\n' "$touched" | grep -qvE '^target/linux/airoha/[^/]+/config-[^/]+$'; then
+    continue
+  fi
+  PATCH_FILES+=("$patch_file")
+done < <(find "$BUILD_REPO_PATH/patches/openwrt" -type f -name '*.patch' -print0 2>/dev/null | sort -z)
+if [ "${#PATCH_FILES[@]}" -gt 0 ]; then
+  PATCH_HASH=$(printf '%s\0' "${PATCH_FILES[@]}" | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+else
+  PATCH_HASH=$(printf '' | sha256sum | cut -d' ' -f1)
+fi
 {
   . /etc/os-release
   echo "HOST_OS=$ID:$VERSION_ID"
