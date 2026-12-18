@@ -1,0 +1,20 @@
+diff --git a/root/etc/uci-defaults/99_luci-theme-openonu b/root/etc/uci-defaults/99_luci-theme-openonu
+index ec21409..5b1137c 100755
+--- a/root/etc/uci-defaults/99_luci-theme-openonu
++++ b/root/etc/uci-defaults/99_luci-theme-openonu
+@@ -1,8 +1,12 @@
+ #!/bin/sh
+ 
+-uci set luci.themes.OpenONU='/luci-static/openonu'
+-uci set luci.main.mediaurlbase='/luci-static/openonu'
+-uci commit luci
++# Register the theme; make it the default only on first install so a
++# sysupgrade with kept configuration does not override the user's choice.
++if ! uci -q get luci.themes.OpenONU >/dev/null 2>&1; then
++	uci set luci.themes.OpenONU='/luci-static/openonu'
++	uci set luci.main.mediaurlbase='/luci-static/openonu'
++	uci commit luci
++fi
+ rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null
+ 
+ exit 0

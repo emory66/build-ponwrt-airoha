@@ -25,6 +25,7 @@ git clone --depth 1 -b master https://github.com/QiuSimons/luci-app-daeuniverse.
 git clone --depth 1 -b master https://github.com/eamonxg/luci-theme-aurora.git package/custom/luci-theme-aurora || exit 1
 git clone --depth 1 -b master https://github.com/eamonxg/luci-app-aurora-config.git package/custom/luci-app-aurora-config || exit 1
 git clone --depth 1 -b main https://github.com/mrjoechen/luci-theme-carbon.git package/custom/luci-theme-carbon || exit 1
+git clone --depth 1 -b main https://github.com/OpenONU/luci-theme-openonu.git package/custom/luci-theme-openonu || exit 1
 git clone --depth 1 -b main https://github.com/timsaya/openwrt-bandix.git package/custom/openwrt-bandix || exit 1
 git clone --depth 1 -b main https://github.com/timsaya/luci-app-bandix.git package/custom/luci-app-bandix || exit 1
 git clone --depth 1 -b main https://github.com/luanmuc/luci-app-airoha-npu.git package/custom/luci-app-airoha-npu || exit 1

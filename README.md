@@ -25,7 +25,7 @@
 | 加密与 TLS | 启用 OpenSSL 速度及汇编优化、ChaCha20-Poly1305 优先策略，保留旧版 API 兼容；精简错误信息、ENGINE 及部分旧算法。内核 crypto 的 AES 改用平台加速实现（AN7581 为 NEON bitslice，AN7583 为 Crypto Extensions 并启用 GHASH CE），不再只用 `aes-generic`；用户态加密仍由 OpenSSL、Go 等按 CPU 特性自行选择 |
 | SSH | 使用 Dropbear SSH 服务，精简 SSH 客户端及部分转发功能 |
 | 内核与工具 | 保留 Honk 所需的 cgroup v2/BPF、network namespace、BTF 与 Kprobes；继续精简非必要 namespace、Swap 和 `procd-ujail`，保留 `procd-seccomp`；集成 htop、coremark 和 wakeonlan |
-| LuCI | 集成 Bootstrap、Aurora、Carbon 主题及 Aurora 配置插件，移除「插件」「诊断」菜单 |
+| LuCI | 集成 Bootstrap、Aurora、Carbon、OpenONU 主题及 Aurora 配置插件，移除「插件」「诊断」菜单 |
 | 状态信息 | 显示 CPU/PON 温度、总 CPU 与每核使用率、PPE 流表已绑定/统计条目数；架构信息仅显示 CPU 架构和核心数 |
 | 默认设置 | 集成 default-settings、default-settings-chn，初始化 LuCI 自动语言、中国时区及 NTP；默认 APK 镜像为 `https://mirror.nju.edu.cn/immortalwrt`（已有镜像配置时优先保留） |
 | 其他 | 最大连接数设为 `30000`，启用 BusyBox `usleep` |
