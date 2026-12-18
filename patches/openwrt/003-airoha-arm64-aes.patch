@@ -1,0 +1,31 @@
+diff --git a/target/linux/airoha/an7581/config-6.18 b/target/linux/airoha/an7581/config-6.18
+index 762ddafb36..223026e540 100644
+--- a/target/linux/airoha/an7581/config-6.18
++++ b/target/linux/airoha/an7581/config-6.18
+@@ -76,6 +76,8 @@ CONFIG_CPU_RMAP=y
+ CONFIG_CRC16=y
+ CONFIG_CRC32_ARCH=y
+ CONFIG_CRC_CCITT=y
++CONFIG_CRYPTO_AES_ARM64_BS=y
++CONFIG_CRYPTO_AES_ARM64_NEON_BLK=y
+ CONFIG_CRYPTO_CRC32C=y
+ CONFIG_CRYPTO_DEFLATE=y
+ CONFIG_CRYPTO_ECB=y
+diff --git a/target/linux/airoha/an7583/config-6.18 b/target/linux/airoha/an7583/config-6.18
+index c2dcf94b70..7696e318b8 100644
+--- a/target/linux/airoha/an7583/config-6.18
++++ b/target/linux/airoha/an7583/config-6.18
+@@ -76,9 +76,13 @@ CONFIG_CPU_RMAP=y
+ CONFIG_CRC16=y
+ CONFIG_CRC32_ARCH=y
+ CONFIG_CRC_CCITT=y
++CONFIG_CRYPTO_AES_ARM64_CE=y
++CONFIG_CRYPTO_AES_ARM64_CE_BLK=y
++CONFIG_CRYPTO_AES_ARM64_CE_CCM=y
+ CONFIG_CRYPTO_CRC32C=y
+ CONFIG_CRYPTO_DEFLATE=y
+ CONFIG_CRYPTO_ECB=y
++CONFIG_CRYPTO_GHASH_ARM64_CE=y
+ CONFIG_CRYPTO_HASH_INFO=y
+ CONFIG_CRYPTO_LIB_GF128MUL=y
+ CONFIG_CRYPTO_LIB_SHA1=y

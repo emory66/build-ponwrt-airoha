@@ -22,7 +22,7 @@
 | USB 与存储 | 显式启用 USB 3.0、USB Storage、UAS、block-mount、automount 自动挂载，以及 EXT4、exFAT、FAT32 和相关字符编码模块 |
 | 网络扩展 | 集成 DAE Universe（Honk）、Nikki、OpenClash、ZeroTier、UPnP、ARP 绑定及网络唤醒 |
 | DNS/DHCP | 使用 dnsmasq-full，保留 DHCP、DHCPv6、nftset；关闭 DNSSEC、权威 DNS、conntrack 和 TFTP 扩展 |
-| 加密与 TLS | 启用 OpenSSL 速度及汇编优化、ChaCha20-Poly1305 优先策略，保留旧版 API 兼容；精简错误信息、ENGINE 及部分旧算法 |
+| 加密与 TLS | 启用 OpenSSL 速度及汇编优化、ChaCha20-Poly1305 优先策略，保留旧版 API 兼容；精简错误信息、ENGINE 及部分旧算法。内核 crypto 的 AES 改用平台加速实现（AN7581 为 NEON bitslice，AN7583 为 Crypto Extensions 并启用 GHASH CE），不再只用 `aes-generic`；用户态加密仍由 OpenSSL、Go 等按 CPU 特性自行选择 |
 | SSH | 使用 Dropbear SSH 服务，精简 SSH 客户端及部分转发功能 |
 | 内核与工具 | 保留 Honk 所需的 cgroup v2/BPF、network namespace、BTF 与 Kprobes；继续精简非必要 namespace、Swap 和 `procd-ujail`，保留 `procd-seccomp`；集成 htop、coremark 和 wakeonlan |
 | LuCI | 集成 Bootstrap、Aurora、Carbon 主题及 Aurora 配置插件，移除「插件」「诊断」菜单 |
