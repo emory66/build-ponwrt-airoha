@@ -146,17 +146,47 @@ jobs:
           DEVICE_PROFILES: ${{ steps.devices.outputs.profiles }}
           SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
         run: bash build-repo/scripts/prepare-device-configs.sh
+      # Make room before saving: delete generations post-run cleanup
+      # would delete anyway, keeping the seed, instead of skipping the
+      # save or letting quota eviction choose.
+      - name: Prune surplus download caches
+        if: (env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '重新编译') && steps.dl-cache.outputs.cache-matched-key != steps.configs.outputs.dl_key
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CURRENT_DL_KEY: ${{ steps.configs.outputs.dl_key }}
+        run: bash build-repo/scripts/prune-cache-surplus.sh dl
+      - name: Check capacity for merged download cache
+        id: dl-write
+        if: (env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '重新编译') && steps.dl-cache.outputs.cache-matched-key != steps.configs.outputs.dl_key
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash build-repo/scripts/check-cache-write.sh 1700000000
       - name: Save merged download cache
         id: save-dl-cache
-        if: (env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '重新编译') && steps.dl-cache.outputs.cache-matched-key != steps.configs.outputs.dl_key
+        if: steps.dl-write.outputs.allowed == 'true'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: /workdir/openwrt/dl
           key: ${{ steps.configs.outputs.dl_key }}
+      # A successful save does not prove the entry is still reachable;
+      # verify by exact key before letting build jobs depend on it.
+      - name: Verify merged download cache is available
+        id: verify-dl-cache
+        if: steps.save-dl-cache.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: /workdir/openwrt/dl
+          key: ${{ steps.configs.outputs.dl_key }}
+          lookup-only: true
       - name: Select package download transport
         id: dl-transfer
-        run: bash build-repo/scripts/select-transport.sh dl "$CACHE_MODE" "${{ steps.dl-cache.outputs.cache-matched-key }}" "${{ steps.configs.outputs.dl_key }}" "${{ steps.save-dl-cache.outcome }}"
+        run: bash build-repo/scripts/select-transport.sh dl "$CACHE_MODE" "${{ steps.dl-cache.outputs.cache-matched-key }}" "${{ steps.configs.outputs.dl_key }}" "${{ steps.verify-dl-cache.outputs.cache-hit }}"
       - name: Package same-run downloads
         if: steps.dl-transfer.outputs.use_artifact == 'true'
         run: tar -czf "$RUNNER_TEMP/prepared-downloads.tar.gz" -C /workdir/openwrt dl
@@ -271,15 +301,29 @@ jobs:
         run: |
           set -euo pipefail
           make -j"$(nproc)" tools/install toolchain/install || make -j1 V=s tools/install toolchain/install
+      - name: Prune surplus toolchain caches
+        if: steps.toolchain-build.outcome == 'success' && (env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '重新编译')
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CURRENT_TOOLCHAIN_KEY: ${{ steps.cache-key.outputs.key }}
+        run: bash build-repo/scripts/prune-cache-surplus.sh toolchain
+      # Scoped to this run's ref: the same key can exist on other
+      # branches, and a rebuild here must not delete their caches.
       - name: Remove previous shared cache after successful rebuild
         if: steps.toolchain-build.outcome == 'success' && env.CACHE_MODE == '重新编译'
+        # Deletion failure only forfeits the cache write (the save
+        # below then fails on the immutable key); rebuild transport
+        # always uses the same-run artifact, so the job must go on.
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           CACHE_KEY: ${{ steps.cache-key.outputs.key }}
         run: |
           set -euo pipefail
-          IDS=$(gh cache list --key "$CACHE_KEY" --json id,key | jq -r --arg key "$CACHE_KEY" '.[] | select(.key == $key) | .id')
+          IDS=$(gh cache list --ref "$GITHUB_REF" --key "$CACHE_KEY" --json id,key | jq -r --arg key "$CACHE_KEY" '.[] | select(.key == $key) | .id')
           if [ -n "$IDS" ]; then
             while IFS= read -r id; do
               [ -n "$id" ] && gh cache delete "$id"
@@ -297,9 +341,22 @@ jobs:
             /workdir/openwrt/build_dir/host
             /workdir/openwrt/build_dir/toolchain-*
           key: ${{ steps.cache-key.outputs.key }}
+      - name: Verify shared toolchain cache is available
+        id: verify-toolchain-cache
+        if: steps.save-toolchain-cache.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /workdir/openwrt/staging_dir/host
+            /workdir/openwrt/staging_dir/toolchain-*
+            /workdir/openwrt/build_dir/host
+            /workdir/openwrt/build_dir/toolchain-*
+          key: ${{ steps.cache-key.outputs.key }}
+          lookup-only: true
       - name: Select shared toolchain transport
         id: transfer
-        run: bash build-repo/scripts/select-transport.sh toolchain "$CACHE_MODE" "${{ steps.toolchain-cache.outputs.cache-hit }}" "${{ steps.save-toolchain-cache.outcome }}"
+        run: bash build-repo/scripts/select-transport.sh toolchain "$CACHE_MODE" "${{ steps.toolchain-cache.outputs.cache-hit }}" "${{ steps.verify-toolchain-cache.outputs.cache-hit }}"
       - name: Package same-run shared toolchain
         if: steps.transfer.outputs.use_artifact == 'true'
         run: |
@@ -531,6 +588,12 @@ jobs:
           path: /workdir/openwrt/.ccache
           key: openwrt-ccache-${{ matrix.profile }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: openwrt-ccache-${{ matrix.profile }}-
+      # Statistics live in the restored .ccache directory and are
+      # cumulative across runs; zero them so the post-build report
+      # measures this run only.
+      - name: Zero ccache statistics
+        if: env.CACHE_MODE != '不使用缓存'
+        run: '[ -x /workdir/openwrt/staging_dir/host/bin/ccache ] && CCACHE_DIR=/workdir/openwrt/.ccache /workdir/openwrt/staging_dir/host/bin/ccache -z || true'
       - name: Setup SSH
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.SSH == '是' }}
         uses: owenthereal/action-upterm@v2
@@ -592,8 +655,20 @@ jobs:
       - name: Show ccache statistics
         if: always() && env.CACHE_MODE != '不使用缓存'
         run: '[ -x /workdir/openwrt/staging_dir/host/bin/ccache ] && CCACHE_DIR=/workdir/openwrt/.ccache /workdir/openwrt/staging_dir/host/bin/ccache -s || true'
+      # No surplus prune before ccache saves: pruning first and then
+      # being refused by the capacity check would lose a generation
+      # for nothing. The guard bounds the peak, and post-run cleanup
+      # restores the keep-2 retention.
+      - name: Check capacity for ccache
+        id: ccache-write
+        if: ${{ !cancelled() && (env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '重新编译') }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash build-repo/scripts/check-cache-write.sh 1600000000
       - name: Save ccache
-        if: always() && (env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '重新编译')
+        if: ${{ !cancelled() && steps.ccache-write.outputs.allowed == 'true' }}
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
@@ -669,6 +744,7 @@ jobs:
           TAG="$(TZ="$TZ" date +%Y-%m-%d-%H-%M-%S-%3N)"
           gh release create "$TAG" release-assets/*.zip release-assets/sha256sums --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --target "$GITHUB_SHA"
       - name: Keep latest 7 releases
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -681,22 +757,50 @@ jobs:
     if: always()
     runs-on: ubuntu-22.04
     steps:
+      # Cache cleanup only runs after a complete successful build on
+      # the default branch; key outputs alone do not prove success
+      # (the toolchain key is written before compiling), and a failed
+      # or test-branch run must not prune warm caches.
+      - uses: actions/checkout@v4
+        if: >-
+          ${{ !cancelled()
+          && needs.prepare.result == 'success'
+          && needs.toolchain.result == 'success'
+          && needs.build.result == 'success'
+          && needs.publish.result == 'success'
+          && needs.prepare.outputs.dl_key != ''
+          && needs.toolchain.outputs.cache_key != ''
+          && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+          && (env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '重新编译') }}
+        with:
+          path: build-repo
+      # Retention is sized from measured entries (dl ~1.55 GB,
+      # toolchain ~1.22 GB, ccache ~0.65 GB/profile): dl keeps the
+      # current generation only, toolchain current + 1 previous,
+      # ccache newest 2 per profile. Current keys are passed in so
+      # cleanup never deletes the caches this run just used.
       - name: Remove old caches
-        if: always() && (env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '重新编译')
+        if: >-
+          ${{ !cancelled()
+          && needs.prepare.result == 'success'
+          && needs.toolchain.result == 'success'
+          && needs.build.result == 'success'
+          && needs.publish.result == 'success'
+          && needs.prepare.outputs.dl_key != ''
+          && needs.toolchain.outputs.cache_key != ''
+          && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+          && (env.CACHE_MODE == '使用缓存' || env.CACHE_MODE == '重新编译') }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          CACHES=$(gh cache list --limit 1000 --json id,key,createdAt)
-          printf '%s\n' "$CACHES" | jq -r '[.[] | select(.key | startswith("openwrt-dl-"))] | sort_by(.createdAt) | reverse | .[3:][].id' |
-            while IFS= read -r id; do [ -n "$id" ] && gh cache delete "$id" || true; done
-          printf '%s\n' "$CACHES" | jq -r '[.[] | select(.key | startswith("openwrt-toolchain-airoha-"))] | sort_by(.createdAt) | reverse | .[3:][].id' |
-            while IFS= read -r id; do [ -n "$id" ] && gh cache delete "$id" || true; done
-          printf '%s\n' "$CACHES" | jq -r '[.[] | select(.key | startswith("openwrt-ccache-"))] | group_by(.key | sub("-[0-9]+-[0-9]+$"; "")) | .[] | sort_by(.createdAt) | reverse | .[2:][].id' |
-            while IFS= read -r id; do [ -n "$id" ] && gh cache delete "$id" || true; done
+          CURRENT_DL_KEY: ${{ needs.prepare.outputs.dl_key }}
+          CURRENT_TOOLCHAIN_KEY: ${{ needs.toolchain.outputs.cache_key }}
+          CURRENT_REF: ${{ github.ref }}
+          DEFAULT_REF: refs/heads/${{ github.event.repository.default_branch }}
+        run: bash build-repo/scripts/cleanup-caches.sh
       - name: Keep latest 7 workflow runs
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
