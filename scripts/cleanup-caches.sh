@@ -62,10 +62,12 @@ list_caches() {
 }
 
 report() {
-  # $1 = label, $2 = caches JSON
-  printf '%s\n' "$2" | jq -r --arg label "$1" '
+  # $1 = label, $2 = caches JSON. The jq variable is not named $label:
+  # jq 1.6 on the runner reserves that word and rejects it, which made
+  # cleanup exit 3 before deleting anything in Run #26.
+  printf '%s\n' "$2" | jq -r --arg report_label "$1" '
     def mb: (. / 1048576 * 10 | round / 10);
-    ($label + ": " + (length | tostring) + " caches, "
+    ($report_label + ": " + (length | tostring) + " caches, "
       + ((map(.sizeInBytes // 0) | add // 0) | mb | tostring) + " MiB total"),
     (sort_by(.key)[] |
       "  " + .key
