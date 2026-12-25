@@ -1,20 +1,26 @@
 diff --git a/root/etc/uci-defaults/99_luci-theme-openonu b/root/etc/uci-defaults/99_luci-theme-openonu
-index ec21409..5b1137c 100755
+index 1c605bd..4e79b94 100755
 --- a/root/etc/uci-defaults/99_luci-theme-openonu
 +++ b/root/etc/uci-defaults/99_luci-theme-openonu
-@@ -1,8 +1,12 @@
+@@ -1,13 +1,13 @@
  #!/bin/sh
  
 -uci set luci.themes.OpenONU='/luci-static/openonu'
 -uci set luci.main.mediaurlbase='/luci-static/openonu'
 -uci commit luci
+-
+-cur_host="$(uci -q get system.@system[0].hostname)"
+-if [ -z "$cur_host" ] || [ "$cur_host" = "OpenWrt" ]; then
+-	uci set system.@system[0].hostname='OpenONU'
+-	uci commit system
 +# Register the theme; make it the default only on first install so a
 +# sysupgrade with kept configuration does not override the user's choice.
++# The upstream hostname rename to OpenONU is dropped: a theme has no
++# business renaming the router.
 +if ! uci -q get luci.themes.OpenONU >/dev/null 2>&1; then
 +	uci set luci.themes.OpenONU='/luci-static/openonu'
 +	uci set luci.main.mediaurlbase='/luci-static/openonu'
 +	uci commit luci
-+fi
- rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null
+ fi
  
  exit 0
