@@ -1,9 +1,12 @@
 diff --git a/airoha-pon-daemons/Makefile b/airoha-pon-daemons/Makefile
-index 68ac63a..71d03c2 100644
+index 68ac63a..aa62316 100644
 --- a/airoha-pon-daemons/Makefile
 +++ b/airoha-pon-daemons/Makefile
-@@ -13,7 +13,7 @@ PKG_BUILD_DEPENDS:=rust/host
+@@ -11,9 +11,10 @@ PKG_LICENSE:=GPL-2.0-only
+ PKG_LICENSE_FILES:=LICENSE
+ PKG_BUILD_DEPENDS:=rust/host
  PKG_BUILD_PARALLEL:=1
++PKG_SKIP_DOWNLOAD:=1
  
  include $(INCLUDE_DIR)/package.mk
 -include $(TOPDIR)/feeds/packages/lang/rust/rust-package.mk
@@ -12,11 +15,14 @@ index 68ac63a..71d03c2 100644
  define Package/airoha-pond
    SECTION:=net
 diff --git a/airoha-ponctl/Makefile b/airoha-ponctl/Makefile
-index e973ee9..df7517b 100644
+index e973ee9..7cdc661 100644
 --- a/airoha-ponctl/Makefile
 +++ b/airoha-ponctl/Makefile
-@@ -12,7 +12,7 @@ PKG_BUILD_DEPENDS:=rust/host
+@@ -10,9 +10,10 @@ PKG_URL:=https://github.com/pbs05/openwrt-pon-userspace/tree/main/airoha-ponctl
+ PKG_LICENSE:=GPL-2.0-only
+ PKG_BUILD_DEPENDS:=rust/host
  PKG_BUILD_PARALLEL:=1
++PKG_SKIP_DOWNLOAD:=1
  
  include $(INCLUDE_DIR)/package.mk
 -include $(TOPDIR)/feeds/packages/lang/rust/rust-package.mk
