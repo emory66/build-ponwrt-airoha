@@ -19,7 +19,7 @@ on:
         default: 使用缓存
         options: [使用缓存, 只读缓存, 重新编译, 不使用缓存]
 env:
-  REPO_URL: https://github.com/1018ji/ponwrt
+  REPO_URL: https://github.com/pbs05/ponwrt
   REPO_BRANCH: master
   TZ: Asia/Shanghai
   CACHE_MODE: ${{ inputs.Cache || '使用缓存' }}

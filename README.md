@@ -7,7 +7,7 @@
 | Nokia XG-040G-MD（UBI） | AN7581 / `an7581` | `nokia_xg-040g-md-ubi` |
 | Nokia XG-040G-MF（UBI） | AN7583 / `an7583` | `nokia_xg-040g-mf-ubi` |
 
-构建源码使用 [1018ji/ponwrt](https://github.com/1018ji/ponwrt) 的 `master` 分支。仓库面向 Airoha 平台，后续可扩展支持其他 Airoha 设备。
+构建源码使用 [pbs05/ponwrt](https://github.com/pbs05/ponwrt) 的 `master` 分支。仓库面向 Airoha 平台，后续可扩展支持其他 Airoha 设备。
 
 当前固件以 Airoha PON 管理和基础路由功能为核心，保留 IPv6、LuCI 中文界面及必要的系统工具，并按自用需求扩展硬件加速管理、流量统计、网络代理、文件共享和 USB/存储功能。使用 APK 软件包管理器。
 
